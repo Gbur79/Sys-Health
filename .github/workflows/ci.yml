@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  lint-and-validate:
+    name: SRE Linting & Regression Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update -qy
+          sudo apt-get install -qy shellcheck jq python3 libsystemd-dev
+
+      - name: Run Unified SRE Verification Engine (Syntax, ShellCheck + SC2154/SC2155, Universalism Linter & Hermetic Suite)
+        run: |
+          echo "Running unified SRE verification engine (verify-bash.sh)..."
+          ./dev-tools/verify-bash.sh
+
+      - name: Verify Machine Telemetry Contract & Byte Budget
+        run: |
+          echo "Testing telemetry contracts and byte budgets..."
+          
+          # 1. Verify --ai-context fallback without prior audit
+          FALLBACK_JSON=$(./sys-health.sh --ai-context)
+          echo "$FALLBACK_JSON" | jq -e . > /dev/null
+          test "$(echo "$FALLBACK_JSON" | jq -r .status)" = "UNKNOWN"
+          test "$(echo "$FALLBACK_JSON" | jq -r .cache_stale)" = "true"
+          
+          # 2. Verify ANSI-free contract
+          if LC_ALL=C grep -q $'\033' <<< "$FALLBACK_JSON"; then
+            echo "✖ Regressed: Found ANSI escape sequences in --ai-context output!"
+            exit 1
+          fi
+          
+          # 3. Verify fallback byte budget cap (< 1500 bytes)
+          BYTES=$(printf '%s' "$FALLBACK_JSON" | wc -c)
+          if [ "$BYTES" -gt 1500 ]; then
+            echo "✖ Token budget exceeded: ${BYTES}B > 1500B"
+            exit 1
+          fi
+          
+          echo "✔ Telemetry contracts verified: 100% valid JSON, zero ANSI, within token budget."

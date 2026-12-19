@@ -7,9 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.65] - 2026-12-19
+
+### Added & Hardened (SDDM Wayland-Only Audit, `xorg-server` Major ABI Preflight & `Xorg.0.log` Diagnostics / PATCH-068)
+- **SDDM `DisplayServer` Precedence Parser & Wayland-Only Hygiene (`_get_sddm_display_server`, `_check_sddm_wayland_session_hygiene`, `check_desktop_session_hygiene`, `generate_summary_json`, MOD-07/MOD-08, `PATCH-068`)**:
+  - Parses effective `[General]` `DisplayServer` strictly per `sddm.conf(5)` / `ConfigReader` precedence (`/usr/lib/sddm/sddm.conf.d/*.conf` → `/etc/sddm.conf.d/*.conf` → `/etc/sddm.conf`, `LC_ALL=C` lexical sort, last wins), ignoring non-`.conf` files (e.g. `*.conf.orig`), tolerating malformed section headers (e.g. `[Theme` without `]`), handling case-insensitive keys/values, and resetting to `unset` on empty `DisplayServer=`.
+  - Reports `WARN` and emits `SDDM_X11_ON_WAYLAND_ONLY` when `display-manager.service` resolves to `sddm.service`, `/usr/share/wayland-sessions/*.desktop` >= 1, no `/usr/share/xsessions/*.desktop` exist, and effective `DisplayServer` is `x11`, `x11-user`, or `unset`, with guidance for `/etc/sddm.conf.d/10-wayland.conf`, `/etc/sddm.conf` precedence, and `/var/lib/sddm/.config/kwinoutputconfig.json`.
+  - Emits a gentle `INFO` note (without incrementing `WARNINGS`) when `DisplayServer=wayland` is active with >1 connected DRM monitor and `/var/lib/sddm/.config/kwinoutputconfig.json` is missing in a readable directory — silently skipping on non-root `Permission denied`.
+- **Major `xorg-server` Bump Preflight Warning (`_check_xorg_server_major_bump_risk`, `run_guarded_upgrade`, MOD-03, `PATCH-068`)**:
+  - Warns during upgrade manifest review when pending official repository updates change the major version of `xorg-server` (`<old> -> <new>`, epoch-stripped, upgrade or downgrade), a legacy `nvidia-<digits>xx-utils` package is installed (via shared `_query_alpm_nv_pkgs()`), and SDDM uses X11 (`x11`/`x11-user`/`unset`), explicitly noting that `xorg-xwayland` operates independently of `nvidia_drv.so`.
+- **Xorg Video Driver ABI Mismatch Diagnostics (`_check_xorg_abi_mismatch_logs`, `check_previous_boot`, `generate_summary_json`, MOD-01/MOD-08, `PATCH-068`)**:
+  - Scans `Xorg.0.log` and `Xorg.0.log.old` requiring both `module requirement mismatch` and `no screens found` (preventing single-marker false positives) and emits `XORG_VIDEO_DRIVER_ABI_MISMATCH` with remediation guidance, including when no `-1` journal boot exists.
+  - Suppresses stale pre-boot logs (`mtime < btime`) when SDDM `DisplayServer=wayland` is already active while still flagging fresh current-boot failures.
+- **Hermetic Regression Tests (`dev-tools/test-suite.sh`)**:
+  - Added Fixtures `9.10`, `22.8–22.9`, and `23.5–23.8` (`168/168` tests passing).
+
+---
+
 ## [2.64] - 2026-11-26
 
-### Added & Hardened (SRE Architectural Audit - Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & Multi-Kernel NVIDIA Coverage / PATCH-066 & PATCH-067)
+### Added & Hardened (EOS-SRE Architectural Audit - Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & Multi-Kernel NVIDIA Coverage / PATCH-066 & PATCH-067)
 - **Cross-Boot GPU/PCIe Crash Forensics (`check_previous_boot`, `show_ai_context`, MOD-01/MOD-08, `PATCH-066`)**:
   - Extended `check_previous_boot()` with a bounded `-b -1 -k` kernel log scan (`tail -n 200` / `tail -n 1`) and shared `_classify_gpu_pcie_fault()` classifier to capture `NVRM: Xid`, `GPU has fallen off the bus`, `pcieport` Uncorrected/Fatal AER, `amdgpu` ring/job timeouts, and `i915`/`xe` GPU hangs from the previous crashed boot.
   - Emits dedicated `actionable_remediations` codes (`GPU_BUS_DROP_HW_SUSPECT`, `PCIE_AER_ERROR`, `PREV_BOOT_GPU_FAULT`) instead of collapsing GPU crash reboots into generic `SYS_UNCLEAN_SHUTDOWN`, and triggers `evidence.gpu_dkms` in `show_ai_context()` when `previous_boot` flags `gpu_crash=YES`.
@@ -22,9 +39,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermetic Regression Tests (`dev-tools/test-suite.sh`)**:
   - Added Fixtures `5.11–5.14`, `9.9`, and `22.5–22.7` (`161/161` tests passing) covering cross-boot `Xid 79`/AER/`amdgpu` forensics, slot-safe Xid classification, PCIe link degradation with parent-bridge cap and D3cold tolerance, multi-kernel NVIDIA coverage/conflicts, and Closed/Open NVIDIA ABI mismatch detection.
 
+---
+
 ## [2.63] - 2026-11-17
 
-### Fixed & Hardened (SRE Architectural Audit - Partial-Run Telemetry Protection & Selective Mirror Refresh / PATCH-059)
+### Fixed & Hardened
+- **Non-Interactive `--audit`/`--batch` `sudo -n` Hardening & Zero False `ALL_CLEAR` (`sys-health.sh`, `dev-tools/test-suite.sh`, MOD-01/MOD-05/MOD-07/MOD-08)**:
+  - Unified non-interactive elevation probes via `_sudo_nonint_available()` (`sudo -n true </dev/null`) and tracked skipped root-required probes in `ROOT_SKIPPED_CHECKS` (`kernel_modules`, `initramfs`, `bootloader_sync`, `smart`, `package_integrity` with locale-safe `LC_ALL=C pacman -Qk`).
+  - Guarded top-level `HAVE_SUDO` initialization against invoking interactive `sudo -v` when `ACTION == "audit"` even under PTY (`[[ -t 0 && -t 1 ]]`), and replaced false `ALL_CLEAR` / exit `0` when root-required probes are skipped with explicit `PARTIAL_AUDIT`, `audit_complete: false`, `root_skipped_checks` (in both `jq` and `no-jq` fallback + partial-run preservation), stdout `Skipped (root required)` banner, and exit code `2`; added Part 25 Fixtures 25.1–25.3 (`153/153` tests passing).
 - **Partial-Run `summary.json` Preservation & Atomic Write (`generate_summary_json`, `run_guarded_upgrade`, MOD-08, `PATCH-059`)**:
   - Added per-probe execution flags (`*_CHECK_RAN`) and `_reset_partial_run_telemetry_state()` so partial workflows such as `run_guarded_upgrade()` update `timestamp`, `run_id`, `environment`, and `gpu` while preserving previously audited `checks.desktop_indexers`, `checks.journal_rate_limit`, `checks.mirrors`, `checks.standalone_software`, `security`, `firmware`, `firewall`, `gaming`, `status`/`counts`/`flagged`/`actionable_remediations`, and `dynamic_sample` instead of overwriting them with `"unknown"` / `false`.
   - Replaced direct `> "$SUMMARY_FILE"` redirection with atomic temp-file writes (`${SUMMARY_FILE}.tmp.$$` + `mv -f`) to eliminate truncated JSON reads by external watchers.
@@ -51,9 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Expanded the second `shellcheck` pass in `dev-tools/verify-bash.sh` from `-i SC2154` to `-i SC2154,SC2155` and parallelized both `shellcheck` passes (`-S error` and `-i SC2154,SC2155`) with deterministic error precedence and `trap` temp-file cleanup (cutting `shellcheck` wall-clock time from ~49.2s to ~29.4s).
   - Closed the missing `else` branch in `Test 1.2` (`dev-tools/test-suite.sh`) for hosts/CI runners without `~/.local/state/system-health/summary.json`, added Step 5 (`readme_sync`) in `dev-tools/verify-bash.sh` enforcing `README.md` badge/Coverage parity with `pass_count`, removed dead links to `.gitignore`d local files in `README.md`, and added Fixtures 24.11 & 24.12 (`150/150` tests passing).
 
+---
+
 ## [2.62] - 2026-11-14
 
-### Fixed & Hardened (SRE Architectural Audit - Journald Binary Export Sanitization, Systemd UUID Contract & Verification Tooling / PATCH-055)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Journald Binary Export Sanitization, Systemd UUID Contract & Verification Tooling / PATCH-055)
 - **Journal Rate-Limit Contract & Binary Export Hygiene (`check_journal_flood`, MOD-07, `PATCH-055`)**:
   - Corrected `dropped_message_id` from `fc2e22bc6ee647b6b90729ab34a250b1` (`SD_MESSAGE_COREDUMP`) to `a596d6fe7bfa4994828e72309e95d61e` (`SD_MESSAGE_JOURNAL_DROPPED` per `/usr/include/systemd/sd-messages.h`).
   - Sanitized `journalctl -o export` command substitution pipeline with `| tr -d '\0'` to prevent Bash `ignored null byte in input` warnings on little-endian binary journal fields.
@@ -68,17 +92,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `check_standalone_updates()` to health audit pipeline and structured telemetry contract `checks.standalone_software` (`status`, `pending_count`, `pending_tools`) in `summary.json`.
   - Added Test 1.8 (`checks.standalone_software` schema & payload $\le 2000$ bytes) and Fixture 12.6 (5-case permutation matrix) in `dev-tools/test-suite.sh` (140/140 tests passing).
 
+---
+
 ## [2.61] - 2026-11-01
 
-### Added & Hardened (SRE Architectural Audit - Desktop Session Hygiene & Display Manager Login Loop Forensics / PATCH-054)
+### Added & Hardened (EOS-SRE Architectural Audit - Desktop Session Hygiene & Display Manager Login Loop Forensics / PATCH-054)
 - **Desktop Session Hygiene & Login Loop Forensics (MOD-07, `PATCH-054`)**:
   - Implemented `check_desktop_session_hygiene()` detecting root-owned session authority files (`~/.Xauthority`, `~/.ICEauthority`, `~/.cache`), unmerged Display Manager PAM configuration conflicts (`/etc/pam.d/*.pacnew`), and deprecated legacy Xorg DDX driver `xf86-video-intel`.
   - Machine Telemetry & Remediation (MOD-08): Added structured actionable remediation codes `DESKTOP_SESSION_AUTHORITY_ROOT`, `PAM_PACNEW_DISPLAY_MANAGER_CONFLICT`, and `XORG_INTEL_DRIVER_DEPRECATED`.
   - Hermetic Regression Test Suite (Part 23): Added Fixtures 23.1–23.4 covering authority root ownership, PAM pacnew conflicts, deprecated DDX detection, and clean desktop session baseline (127/127 tests passing).
 
+---
+
 ## [2.60] - 2026-11-01
 
-### Added & Hardened (SRE Architectural Audit - ACPI S5 Wakeup Forensics, WoL & Windows Fast Startup / PATCH-053)
+### Added & Hardened (EOS-SRE Architectural Audit - ACPI S5 Wakeup Forensics, WoL & Windows Fast Startup / PATCH-053)
 - **Previous Session Shutdown & ACPI S5 Wakeup Forensics (MOD-01, `PATCH-053`)**:
   - Implemented `_previous_boot_audit_wakeup` in `check_previous_boot()` detecting near-instant power-on loops ($\le 30$s) occurring after explicit `System Power Off` shutdown targets.
   - **Drill-Down Forensics & Remediation:** Contextual drill-down capture into `$LOG_FILE` inspecting active `/proc/acpi/wakeup` devices (USB XHC, PCIe PME), unprivileged sysfs Wake-on-LAN state, and Windows Dual-Boot / Fast Startup collision indicators.
@@ -88,9 +116,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermetic Regression Test Suite (Part 22)**:
   - Added Part 22 (Fixtures 22.1–22.4) in `dev-tools/test-suite.sh` validating clean reboots, normal power-offs, spurious S5 wakeups, and crash isolation (123/123 tests passing).
 
+---
+
 ## [2.59] - 2026-10-30
 
-### Added & Hardened (SRE Architectural Audit - Hardware Firmware, Security Advisories & Host Firewall / PATCH-050, PATCH-051, PATCH-052)
+### Added & Hardened (EOS-SRE Architectural Audit - Hardware Firmware, Security Advisories & Host Firewall / PATCH-050, PATCH-051, PATCH-052)
 - **Hardware, Firmware & Peripherals (MOD-05) - Hardware Device Firmware Telemetry (`check_firmware_updates`, `PATCH-050`)**:
   - Implemented proactive firmware inspection via `fwupdmgr get-updates --json` (`timeout 3s`) probing pending device updates across SSDs, USB peripherals, and system boards.
   - **Secure Boot NVRAM Quirk Bypass:** Inspects `/sys/firmware/efi/efivars/SecureBoot-*` (byte 5) and gracefully detects disabled Secure Boot workstations, bypassing KEK/dbx NVRAM write failures as recognized quirks (`PASS ✔ (all devices up to date; N NVRAM quirk bypassed)`).
@@ -110,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.58] - 2026-10-28
 
-### Fixed & Hardened (SRE Architectural Audit - Wayland Cold-Boot Modeset Jitter & Active Settling / PATCH-049)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Wayland Cold-Boot Modeset Jitter & Active Settling / PATCH-049)
 - **Hardware, GPU & Silikon (MOD-05) - Wayland Compositor Telemetry Hardening (`check_gpu_errors`, `PATCH-049`)**:
   - **Cold-Boot False-Alarm Elimination:** Resolved the logic flaw in PATCH-043 where the 10-minute rolling window (`--since '-10 min'`) on cold boots (`uptime_sec < 600`) enveloped the initial DRM modeset negotiation burst (t=0s..2s), causing benign probe retries (such as 69 MST daisy-chain G-Sync rejections on proprietary NVIDIA) to falsely alert with `REVIEW_WARNINGS`.
   - **Three-Tier Temporal Windowing & Startup Grace Period:**
@@ -124,7 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.57] - 2026-10-27
 
-### Added & Hardened (SRE Architectural Audit - CPU Power Governance & Drift Detection / PATCH-048)
+### Added & Hardened (EOS-SRE Architectural Audit - CPU Power Governance & Drift Detection / PATCH-048)
 - **Hardware & Drivers (MOD-05) - CPU Power Governor & Drift Audit (`check_cpu_governor`, `PATCH-048`)**:
   - Implemented proactive verification of CPU power management and governor enforcement across online cores (`/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor`).
   - **Legacy Config Drift Detection:** Detects `cpupower.service` enabled with deprecated `/etc/default/cpupower` configurations ignored by upstream cpupower 7.3+ (`/etc/default/cpupower-service.conf`), averting silent failure and performance degradation.
@@ -141,19 +171,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.56] - 2026-10-25
 
-### Added & Hardened (SRE Architectural Audit - Guarded System Upgrade Hardening / PATCH-045, PATCH-046, PATCH-047)
+### Added & Hardened (EOS-SRE Architectural Audit - Guarded System Upgrade Hardening / PATCH-045, PATCH-046, PATCH-047)
 - **Guarded System Upgrade (MOD-03) Pre-Flight Safety & Reversibility (`PATCH-045`–`047`)**:
   - **PATCH-045 (`_classify_pacman_lock`):** Authoritative ALPM database lock classification using open file descriptors (`fuser`/`lsof`) with `(( EUID == 0 ))` and `sudo -n` privilege detection. Closed the unprivileged `fuser` gap by routing unprivileged checks with active resident background daemons (`packagekitd`/`pamac-daemon`) to `UNDETERMINED` (forbidding manual `db.lck` deletion), while segregating idle resident daemons from active CLI installers (`pacman`, `yay`, `paru`, `pikaur`, `makepkg`, `eos-update`).
   - **PATCH-046 (`_extract_pending_keyrings`):** Dynamic multi-distro `*-keyring` discovery (`archlinux-keyring`, `endeavouros-keyring`, `cachyos-keyring`, `chaotic-keyring`, etc.) from pending repository manifests, executing upfront trustdb synchronization strictly after user confirmation and immediately before the main upgrade transaction.
   - **PATCH-047 (`_detect_snapshot_provider`, `_create_preupgrade_snapshot`):** Pre-Flight Snapshot Safety Net inspecting filesystem and snapshot state in Gate 1 (with a 5 GiB free-space advisory on Btrfs) and creating the snapshot only after user confirmation. Includes ALPM hook deduplication (`*snap-pac-pre.hook`, `*timeshift-autosnap*.hook`), exact `SUBVOLUME="/"` Snapper config matching with unprivileged `sudo -n snapper list-configs` fallback, unconfigured `snap-pac` detection (`SNAP_PAC_UNCONFIGURED`), Timeshift `On-demand` (`O`) retention pruning (max 3 snapshots), and clean `no-op` on `ext4` / non-Btrfs roots.
   - **Hermetic Regression Test Suite (`dev-tools/test-suite.sh`):** Added non-tautological Fixtures 9.6, 9.7, and 9.8 directly invoking the new helper functions in isolated mock roots (`101/101 PASS`).
 
-### Fixed & Hardened (SRE Architectural Audit - Hardware & Wayland Modesetting / PATCH-044)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Hardware & Wayland Modesetting / PATCH-044)
 * **Hardware & GPU (MOD-05):** Implemented two-stage temporal windowing in `check_gpu_errors` (`journalctl --since '-10 min'`) eliminating false-positive `WARN ⚠` alerts during EDID/MST mode-probing bursts at Wayland startup (startup burst filter).
 * **Universal Wayland Compositor Telemetry:** Extended modesetting error detection regex to cover wlroots-based compositors (`Hyprland`, `Sway`).
 * **Test Suite:** Added hermetic Fixture 5.8b to `dev-tools/test-suite.sh` verifying seamless degradation of the startup burst to `PASS ✔` status (11/11 tests in Part 5, 98/98 overall suite).
 
-### Added & Hardened (SRE Architectural Audit - Selective Evidence AI-Context & CI Workflow / BUNDLE 3 / PATCH-015 & PATCH-016)
+### Added & Hardened (EOS-SRE Architectural Audit - Selective Evidence AI-Context & CI Workflow / BUNDLE 3 / PATCH-015 & PATCH-016)
 - **MOD-08 AI Telemetry & Selective Evidence Routing (`sys-health --ai-context`, PATCH-015)**:
   - Added dedicated CLI option `sys-health --ai-context` producing an ultra-compact, token-lean diagnostic envelope (<800 tokens, 100% ANSI-free JSON) specifically tailored for LLM agents (Goose, SysPilot, Claude Code, Cursor).
   - Implemented dynamic cache freshness and staleness detection (`cache_stale: true/false`, `age_seconds: N`) with a 300-second (5-minute) TTL gate.
@@ -177,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.54] - 2026-10-24
 
-### Added & Hardened (SRE Architectural Audit - Network Topology Mock-Suite & 4-State Determinism / BUNDLE 2 / PATCH-033 & PATCH-017)
+### Added & Hardened (EOS-SRE Architectural Audit - Network Topology Mock-Suite & 4-State Determinism / BUNDLE 2 / PATCH-033 & PATCH-017)
 - **MOD-11 Network & Topology Resilience Mock-Suite (PATCH-033)**:
   - Hermetic routing and topology test suite in `dev-tools/test-suite.sh` (Part 18): test fixtures for default gateway absence, resilience against false-positive `metered connection` alerts on virtual interfaces/bridges, and support for stealth routers (pfSense ICMP drop).
   - Hardened NetworkManager metered connection detection. Virtual interfaces, bridges, and tunnels (`virbr*`, `docker*`, `br-*`, `tailscale*`, `tun*`, `wg*`, `tap*`, `veth*`, `zt*`) are ignored, restricting `WARN ⚠` alerts strictly to physical Ethernet interfaces (`^(en[a-z0-9]+|eth[0-9]+)$`).
@@ -194,7 +224,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.53] - 2026-10-24
 
-### Added & Hardened (SRE Architectural Audit - Context-Aware Services Triage & Mirror Telemetry / BUNDLE 1 / PATCH-035 & PATCH-044)
+### Added & Hardened (EOS-SRE Architectural Audit - Context-Aware Services Triage & Mirror Telemetry / BUNDLE 1 / PATCH-035 & PATCH-044)
 - **MOD-07 System Health & Services (`check_failed_services`, Issue #5)**:
   - Extracted primary failed unit name (`unit=$first_svc` for system units, `unit=$first_user_svc` for user units) in `HEALTH` log lines.
   - Implemented contextual, unit-specific actionable remediations in `generate_summary_json()` with direct `journalctl` inspection and `reset-failed` commands.
@@ -209,9 +239,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Expanded regression test suite to 84 hermetic tests across 17 parts.
   - All 84/84 tests passing (100% PASS).
 
+---
+
 ## [2.52] - 2026-10-23
 
-### Fixed & Hardened (SRE Architectural Audit - Wayland Compositor GPU Telemetry Hardening / PATCH-043 / ARGON-20261023-MOD-005)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Wayland Compositor GPU Telemetry Hardening / PATCH-043 / ARGON-20261023-MOD-005)
 - **MOD-05 Hardware & GPU Diagnostics (`check_gpu_errors`)**:
   - Extended `check_gpu_errors()` with active Wayland compositor telemetry (`kwin_wayland`, `gnome-shell`, `Hyprland`).
   - Added dynamic DPMS modeset jitter filtering (`Modeset failed: Invalid argument` / `Atomic commit failed`), preventing false-positive warnings during DisplayPort 1.2 MST display wakeups while logging telemetry notes.
@@ -224,7 +256,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.51] - 2026-10-23
 
-### Fixed & Hardened (SRE Architectural Audit - Wayland Modernization & Gaming Suite / PATCH-042 / ARGON-20261023-MOD-012)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Wayland Modernization & Gaming Suite / PATCH-042 / ARGON-20261023-MOD-012)
 - **MOD-12 Gaming & Steam Readiness Suite (`check_gaming`, `detect_gaming_system`, line 213)**:
   - Eliminated legacy rig-bias for Maxwell GTX 970 under Wayland, harmonizing with universal modern GPU architecture.
   - Added deterministic Wayland protocol probing: verified explicit sync (`wp_linux_drm_syncobj_manager_v1`), low-latency tearing (`wp_tearing_control_v1`), and `xorg-xwayland` readiness.
@@ -234,9 +266,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Expanded regression test suite (`dev-tools/test-suite.sh` Part 13) with fixtures 13.6, 13.7, and 13.8.
   - All 79/79 regression tests passing (100% PASS).
 
+---
+
 ## [2.50] - 2026-10-22
 
-### Fixed & Hardened (SRE Architectural Audit - System Health & Services Hardening / ARGON-20261022-MOD-07-HARDENING)
+### Fixed & Hardened (EOS-SRE Architectural Audit - System Health & Services Hardening / ARGON-20261022-MOD-07-HARDENING)
 - **MOD-07 System Health & Services (`check_root_space`, `check_sysrq`, `add_row`)**:
   - Hardened `check_root_space` with 3-second timeout protection on `df -P` to prevent hangs on unresponsive or degraded mounts.
   - Added proactive inode exhaustion detection (`df -Pi`) flagging `FAIL ✖` when filesystem inodes exceed 95% capacity.
@@ -246,9 +280,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Hardened Fixture 14.1 against interactive `gum spin` shell function shadowing.
   - All 76/76 regression tests passing (100% PASS).
 
+---
+
 ## [2.49] - 2026-10-20
 
-### Fixed & Hardened (SRE Architectural Audit - Transactional Mirrorlist Publication & Pacnew Retirement / PATCH-MIRROR-PACNEW-001)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Transactional Mirrorlist Publication & Pacnew Retirement / PATCH-MIRROR-PACNEW-001)
 - **MOD-11 Network L7, Mirror Ranking & Pacnew Auto-Retirement (`_apply_staged_mirrorlist`, `refresh_and_rank_mirrors` / PATCH-MIRROR-PACNEW-001)**:
   - Implemented atomic staging publication via root-owned `mktemp -p "$target_dir"` and same-filesystem `mv -fT`, replacing non-atomic in-place `install`.
   - Added strict symlink, directory safety, and dynamic pacman DB lock (`$db_path/db.lck`) checking prior to staging and final publication.
@@ -260,7 +296,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.48] - 2026-10-18
 
-### Fixed & Hardened (SRE Architectural Audit - Desktop Indexers & Journal Rate Limit / PATCH-041)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Desktop Indexers & Journal Rate Limit / PATCH-041)
 - **MOD-07 System Services & Indexer Triage (`check_desktop_indexers` & `check_journal_flood` / PATCH-041)**:
   - Added multi-user KDE Baloo (Plasma 5 & 6), GNOME LocalSearch (`localsearch-3.service`), and legacy Tracker (`tracker-miner-fs-3.service`) health discovery via active systemd user managers (`user@*.service`), eliminating caller/root privilege bias.
   - Implemented non-failing evaluation for intentional disablement/inactivity (e.g. `Indexing-Enabled=false`), asserting `PASS ✔` without machine-specific branding or false-alarm warnings.
@@ -274,9 +310,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Part 16: Desktop Indexers & Journal Rate Limit (5 hermetic fixtures: Baloo disabled-by-policy, corruption loop, GNOME LocalSearch discovery, journal throttling event, and disk usage byte parsing).
   - Expanded test suite coverage from 68/68 to 73/73 tests passing (100% PASS).
 
+---
+
 ## [2.47] - 2026-10-03
 
-### Fixed & Hardened (SRE Architectural Audit - TUI ANSI Table Alignment Hotfix / PATCH-040)
+### Fixed & Hardened (EOS-SRE Architectural Audit - TUI ANSI Table Alignment Hotfix / PATCH-040)
 - **MOD-14 TUI, ANSI & Report Engine Alignment Hotfix (`render_audit_section` / PATCH-040)**:
   - Eliminated format string argument desynchronization (`10 specifiers : 9 arguments`) in row rendering `printf`.
   - Restored uniform `$c_border` styling (`\033[38;5;240m`) across all middle dividers and outer right borders, eliminating color bleeding where line 1 rendered bright white dividers while wrapped continuation rows rendered dark gray.
@@ -284,9 +322,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Fixture 15.3 in `dev-tools/test-suite.sh` simulating interactive PTY table rendering with continuation row boundary checks.
   - Expanded hermetic regression test suite to 68/68 passing tests (100% PASS).
 
+---
+
 ## [2.46] - 2026-10-03
 
-### Fixed & Hardened (SRE Architectural Audit - Dynamic Flight Recorder & TUI Report Engine / PATCH-038 & PATCH-039)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Dynamic Flight Recorder & TUI Report Engine / PATCH-038 & PATCH-039)
 - **MOD-13 Dynamic Flight Recorder Hardening (`run_dynamic_sample` / PATCH-038)**:
   - Added hermetic mock filesystem support (`${SYS_HEALTH_ROOT:-}`) across all pressure stall and hardware sysfs paths, enabling 100% sandboxed regression testing.
   - Eliminated process leakage and orphan trap retention with a leakproof `_cleanup_sample` routine across `RETURN`, `INT`, `TERM`, `HUP`, terminating background `ping` with SIGTERM followed by SIGKILL escalation.
@@ -304,10 +344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Part 14: Dynamic Flight Recorder & Process Isolation (3 fixtures: synthetic high PSI stall, unsupported PSI fallback, and sysfs non-NVIDIA GPU telemetry).
   - Added Part 15: TUI, ANSI & Report Reconstitution Engine (2 fixtures: clean `gaming=SKIPPED` table placement and non-interactive plain-text table formatting).
   - Expanded total hermetic regression suite from 62/62 to 67/67 passing tests (100% PASS).
- 
+  - Elevated MOD-13 and MOD-14 to 🟢 **CERTIFIED** status in `AUDIT_MATRIX.md`, achieving 100% SRE certification across all 14 project subsystems.
+
+---
+
 ## [2.45] - 2026-10-02
 
-### Fixed & Hardened (SRE Architectural Audit - Phantom Driver, GPU DRM & ALPM Conflict Assistant / PATCH-037)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Phantom Driver, GPU DRM & ALPM Conflict Assistant / PATCH-037)
 - **MOD-05 GPU Runtime & Phantom Driver Detection (`check_gpu`)**:
   - Eliminated silent False-PASS when GPU kernel driver is bound at PCI level (`lspci -k`), but KMS/NVML is unresponsive or dead.
   - Added dynamic sysfs `runtime_status` awareness (`/sys/bus/pci/devices/*/power/runtime_status`) to distinguish broken desktop drivers from normal D3cold powersave on hybrid laptops (PRIME / Optimus).
@@ -326,17 +369,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Fixture 9.5: Automated ALPM unowned file conflict parsing and isolation.
   - Expanded total hermetic regression suite from 58/58 to 62/62 passing tests (100% PASS).
 
+---
+
 ## [2.44] - 2026-10-02
 
-### Fixed & Hardened (SRE Architectural Audit - Gaming & Proton Universality / PATCH-032)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Gaming & Proton Universality / PATCH-032)
 - **MOD-12 SRE Full Certification (`check_gaming` & `detect_gaming_system`)**:
+  - Promoted Gaming & Steam Readiness Suite to `🟢 CERTIFIED [Sol]`, closing architectural weak point #3 in `AUDIT_MATRIX.md`.
   - Added hermetic regression coverage in `dev-tools/test-suite.sh` Part 13 (5 new fixtures, expanding total suite to 58/58 tests passing).
 - **Universal Multi-GPU & Hybrid Driver 32-bit Architecture**:
   - Replaced rigid single-driver `if ... elif` logic with dynamic PCI and sysfs driver iteration.
   - Implemented full support for AMD Radeon (RADV/AMDVLK), Intel Arc/Xe (ANV), open-source NVIDIA (NVK/Nouveau), and proprietary NVIDIA.
   - Correctly validates 32-bit stacks on hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU) and identifies exact missing packages (`lib32-vulkan-radeon`, `lib32-vulkan-intel`, `lib32-nvidia-utils`, `lib32-vulkan-nouveau`).
 - **Physical Testbed Preservation & Universal VRAM Telemetry**:
-  - Preserved physical Maxwell GTX 970 hardware segment quirk (3.5 GB fast allocation threshold) with zero regressions.
+  - Preserved Karol's physical Maxwell GTX 970 hardware segment quirk (3.5 GB fast allocation threshold) with zero regressions.
   - Added universal GPU VRAM telemetry for modern NVIDIA GPUs via `nvidia-smi` and AMD Radeon GPUs via DRM sysfs (`mem_info_vram_used`).
 - **Hermetic Mock-Root Support (`SYS_HEALTH_ROOT`)**:
   - Abstracted all filesystem checks (`/proc/sys/vm/max_map_count`, `/proc/sys/kernel/split_lock_mitigate`, `/etc/pacman.conf`, `/usr/lib32/`, `/usr/share/vulkan/icd.d/`) to respect `${SYS_HEALTH_ROOT:-}`.
@@ -346,10 +392,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Audit Table Reconstruction & AI Context Telemetry**:
   - Added `gpu_vram` reconstruction to `reconstruct_tables_from_log()` and actionable remediation codes `GAME_GTX970_VRAM_HIGH` and `GAME_GPU_VRAM_HIGH` to AI Agent Context generator.
 
+---
+
 ## [2.43] - 2026-10-01
 
-### Fixed & Hardened (SRE Architectural Audit - check_updates & AUR/Core Parity / PATCH-034)
+### Fixed & Hardened (EOS-SRE Architectural Audit - check_updates & AUR/Core Parity / PATCH-034)
 - **MOD-11 SRE Full Certification (`check_updates`)**:
+  - Promoted Package Update Audit to `🟢 CERTIFIED [Sol]`, closing architectural weak point #6 in `AUDIT_MATRIX.md`.
   - Added hermetic regression coverage in `dev-tools/test-suite.sh` Part 12 (4 new fixtures, expanding total suite to 53/53 tests passing).
 - **Elimination of Silent False-PASS on Check Failure**:
   - Hardened `check_updates()` to strictly honor `checkupdates` exit code semantics:
@@ -368,9 +417,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Synchronized `reconstruct_tables_from_log()` to handle `repo=X aur=Y` and `checkupdates_failed` telemetry without truncation.
   - Added dedicated remediation code `PKG_CHECKUPDATES_FAILED` in the AI Agent Context generator.
 
+---
+
 ## [2.42] - 2026-09-30
 
-### Fixed & Hardened (SRE Architectural Audit - Orphan Package Triage Resiliency & Cascade Protection / PATCH-031)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Orphan Package Triage Resiliency & Cascade Protection / PATCH-031)
 - **MOD-10 SRE Full Certification (`triage_orphan_packages`)**:
   - Promoted Orphan Package Triage (Option 5) to `🟢 CERTIFIED [Sol]`, closing architectural weak point #2 in `AUDIT_MATRIX.md`.
   - Replaced legacy unverified `pacman -Rs` cascade execution with an audited, dual-strategy removal architecture.
@@ -398,10 +449,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Fixture 11.4: Non-interactive batch execution contract asserting zero ALPM mutations under closed stdin.
   - Total hermetic regression test suite expanded from 45 to 49 tests (100% PASS).
 
+---
 
 ## [2.41] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - Bootloader Sync DAC Boundaries & systemd-boot Entry Matching / PATCH-030)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Bootloader Sync DAC Boundaries & systemd-boot Entry Matching / PATCH-030)
 - **DAC Privilege Boundary Traversal on ESP Mountpoints (`boot_sync_collect_paths`)**:
   - Replaced unprivileged bash `[[ -d "$path" ]]` and `[[ -f "$path" ]]` checks with DAC-aware helper functions `_boot_dir_searchable` and `_boot_file_test`.
   - Enables unprivileged executions using passwordless `sudo -n` to traverse EFI System Partitions mounted with restricted permissions (`0750` or `0700` `root:root`, e.g. `/efi/loader/entries`), preventing false empty directory discovery.
@@ -425,9 +477,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added Fixture 7.4: verifies `bootctl list` colon-formatted string parsing across multiple kernel candidates.
   - Added Fixture 7.5: verifies systemd-boot single primary entry passing without requiring fallback entries (total hermetic test count expanded from 43 to 45, 100% PASS).
 
+---
+
 ## [2.40] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - Safe Maintenance & Deep Clean Engine Certification / PATCH-029)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Safe Maintenance & Deep Clean Engine Certification / PATCH-029)
 - **MOD-09 SRE Certification & Zero-Privilege Gate (`run_maintenance` & Option 7)**:
   - Enforced strict execution security boundary preventing Deep Clean (`--deep-clean` / TUI Option 7) from running under root or via `sudo` (`effective_euid == 0`). Prevents catastrophic degradation of desktop account permissions (`root:root` ownership inside `~/.cache` and `~/.local`) and eliminates unintended deletion within `/root`.
 - **Safe Delete Multi-FS & Active Socket Sweep (`safe_delete_children`)**:
@@ -449,9 +503,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hermetic Regression Test Suite (Part 10)**:
   - Added Part 10 to `dev-tools/test-suite.sh` with 5 hermetic fixtures covering Deep Clean root privilege gate, critical system roots protection, gaming shader cache immunity, multi-CacheDir aggregation, and browser active process TOCTOU isolation (all 43/43 tests passing).
 
-## [2.39] - 2026-09-29
+---
 
-### Fixed & Hardened (SRE Architectural Audit - Guarded Upgrade End-to-End Resilience / PATCH-028)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Guarded Upgrade End-to-End Resilience / PATCH-028)
 - **Signal-Aware Trap & Background Keepalive Lifecycle (`run_guarded_upgrade`)**:
   - Replaced isolated `RETURN` trap with comprehensive `RETURN INT TERM` signal handling, guaranteeing zero orphaned background keepalive loops and zero `/tmp` orphan residues upon Ctrl+C interruption.
   - Added parent PID liveness interrogation (`kill -0 "$$"`) inside the sudo keepalive loop to immediately terminate background loops if the parent shell closes.
@@ -484,7 +538,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.38] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - Multi-Distro & Third-Party Apps / PATCH-027)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Multi-Distro & Third-Party Apps / PATCH-027)
 - **Local Rig Bias Quarantine & Schema Cleanliness (`run_software_updates`)**:
   - Completely excised Karol's private local tool (`agy`) from core software update routines, interactive TUI menus, and `--software --json` telemetry output. Enforces 100% universalism and clean public telemetry contracts.
 - **Multi-Distro Binary Ownership Protection (`check_binary_ownership`)**:
@@ -501,7 +555,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.37] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - BLS Machine-ID & DAC Boundaries / PATCH-026)
+### Fixed & Hardened (EOS-SRE Architectural Audit - BLS Machine-ID & DAC Boundaries / PATCH-026)
 - **systemd-boot BLS Type #1 Machine-ID Discovery (`_boot_sync_audit`, `boot_sync_config_has_kernel`)**:
   - Broadened bootloader synchronization parser to dynamically recognize standard systemd `kernel-install` layouts containing machine-id directories (`linux /<machine-id>/<kver>/linux`).
   - Added entry filename interrogation (`boot_sync_filename_has_kernel`) on `loader/entries/*.conf` before reading content, preventing false-positive `WARN ⚠` on healthy systemd-boot setups.
@@ -516,7 +570,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.36] - 2026-09-29
 
-### Added & Hardened (SRE Architectural Audit - CPU Microcode & Audio Subsystem / PATCH-025)
+### Added & Hardened (EOS-SRE Architectural Audit - CPU Microcode & Audio Subsystem / PATCH-025)
 - **Runtime CPU Early Microcode Verification (`check_cpu_microcode`)**:
   - Implemented kernel boot log and hardware sysfs interrogation (`/sys/devices/system/cpu/cpu0/microcode/version`), dynamically detecting early microcode delta updates (e.g. `Intel early update: 0x1e ➔ 0x28`).
   - Added hardware virtualization detection (`systemd-detect-virt`), gracefully bypassing bare-metal microcode requirements on VM guests (KVM, QEMU, Proxmox) and container environments (`PASS ✔ [VM guest - host managed]`).
@@ -533,7 +587,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.35] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - Hardware & Drivers Resiliency / PATCH-024)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Hardware & Drivers Resiliency / PATCH-024)
 - **Intel Graphics `xe` Driver Noise Elimination (`check_gpu_errors`)**:
   - Hardened kernel log error matching regex against benign informational lines (`xe ...: [drm] Finished loading GuC ...`), eliminating 100% false-positive GPU failure warnings on Intel Arc and Meteor/Lunar/Arrow Lake systems.
 - **Universal 4-Digit PCI Domain Delimitation (`check_gpu`, `check_gpu_errors`, `check_gaming`, `generate_summary_json`)**:
@@ -555,7 +609,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.34] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - System Health & Services Resiliency)
+### Fixed & Hardened (EOS-SRE Architectural Audit - System Health & Services Resiliency)
 - **Universal .pacnew Aggregation (`_find_pacnew_files`)**:
   - Eliminated dead-code path where `pacdiff` prevented physical scanning of bootloader directories; aggregated pacdiff ALPM tracked outputs with dynamic `/boot` and `/efi` traversal.
   - Added hermetic root (`SYS_HEALTH_ROOT`) fallback scanning for chroots and mock testing environments.
@@ -573,7 +627,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.33] - 2026-09-29
 
-### Fixed & Hardened (SRE Architectural Audit - Permission Boundary & Kernel Detection Parity / Beiruty EOS Forum Report)
+### Fixed & Hardened (EOS-SRE Architectural Audit - Permission Boundary & Kernel Detection Parity / Beiruty EOS Forum Report)
 - **DAC Permission Boundary Awareness (`_resolve_kernel_and_initramfs`, `check_kernel`, `check_initramfs`)**:
   - Eliminated false-positive `FAIL ✖ (missing kernel / missing initramfs)` when boot partitions (`/boot`, `/efi`) are mounted with standard restrictive permissions (`0700` / `umask=0077`, e.g. `systemd-boot`).
   - Added graceful degradation: when candidate boot mountpoints cannot be traversed due to POSIX permissions and no sudo credentials exist, the result is downgraded to `INFO ℹ (boot partition permissions 0700; run with sudo to audit boot images)` with zero errors instead of a fatal failure.
@@ -584,9 +638,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `*-xanmod*) pkgbase="linux-xanmod" ;;` to heuristic kernel package base mapping and connected module discovery to `SYS_HEALTH_ROOT`.
 - **Hermetic Test Harness Expansion (`dev-tools/test-suite.sh` / PATCH-022)**:
   - Added Part 3 test fixtures covering: restricted `0700` boot partition graceful `INFO` degradation, genuine missing kernel failure assertions on accessible boot partitions, and multi-kernel flat boot discovery (total hermetic test count expanded from 12 to 15).
+
 ## [2.32] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Full Ecosystem Parity & Blast-Radius Expansion)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Full Ecosystem Parity, Blast-Radius Expansion & Test Harness)
 - **Symmetric Kernel Image Path Resolution (`_resolve_kernel_and_initramfs`)**:
   - Eliminated path mismatch when mkinitcpio presets specify absolute or prefixed paths (`/boot/vmlinuz-6.12-x86_64`) across split mountpoints or container environments.
   - Added symmetric filename stem stripping (`${pk_val##*/}`, `${pk_dest##*/}`) matching initramfs resolution behavior.
@@ -596,10 +651,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Enhanced dual-generator disambiguation by checking `/etc/pacman.d/hooks/`, removal hooks, and active `/etc/mkinitcpio.d/*.preset` definitions, preventing Manjaro systems with dormant Dracut packages from misidentifying the active generator.
 - **Adaptive Post-Flight Recovery Guidance (`run_guarded_upgrade`)**:
   - Replaced hardcoded `/boot/initramfs-${pkgb}.img` repair hints with dynamically resolved candidate artifacts.
+- **Hermetic Multi-Distro Regression Suite & Testability Hooks (`dev-tools/test-suite.sh` / PATCH-021)**:
+  - Implemented 100% hermetic, isolated test harness validating multi-distro boot and kernel resolution logic without modifying or depending on the host filesystem.
+  - Added library sourcing guard (`BASH_SOURCE[0] != 0`) and dynamic root support (`SYS_HEALTH_ROOT`) for subagents and regression testing.
+  - Added comprehensive test fixtures covering: Arch Linux canonical layout, Manjaro version-named multi-kernel artifacts (`linux612`/`linux618`), chained multi-initrd CPU microcode (`intel-ucode` + `amd-ucode`), systemd-boot Type #1 BLS entries, Type #2 Unified Kernel Images (UKI), Dracut host-only detection, Booster generator recognition, and negative assertions for undetected missing kernels.
+- **Machine-Readable Telemetry Contract & Token Budget (PATCH-016 Quick-Wins)**:
+  - Added automated assertions ensuring `summary.json` and `--software --json` are strictly valid JSON (`jq -e .`).
+  - Added regression test guaranteeing 100% zero ANSI escape sequences in machine-readable JSON outputs.
+  - Enforced compact byte budget cap (<=1500 bytes / ~375 tokens) for `ALL_CLEAR` summary state.
 
 ## [2.31] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Manjaro & Multi-Distro Bootloader Sync Resolution)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Manjaro & Multi-Distro Bootloader Sync Resolution)
 - **Universal Multi-Distro Bootloader Candidate Resolution Engine (`boot_sync_kernel_candidates`, `boot_sync_config_has_kernel`, `boot_sync_filename_has_kernel`)**:
   - Eliminated universal false-positive desynchronization warning on Manjaro (`missing entries: linux612,linux618`) occurring when kernels are fully present in `grub.cfg` and booting normally.
   - Implemented multi-tiered candidate discovery marrying kernel module metadata (`/usr/lib/modules/<kver>`, `${kver_majmin}-${host_arch}`) with declarative mkinitcpio presets (`_parse_mkinitcpio_preset`).
@@ -608,7 +671,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.30] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Multi-Distro Kernel & Mkinitcpio Sandboxing)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Multi-Distro Kernel & Mkinitcpio Sandboxing)
 - **Declarative Mkinitcpio Preset Sandboxing (`_parse_mkinitcpio_preset` & `_resolve_kernel_and_initramfs`)**:
   - Eliminated universal kernel check failure on Manjaro/Mabox (`linux612`, `linux618`) caused by mismatch between package base names and release-branch artifact names (`vmlinuz-6.18-x86_64`).
   - Implemented secure, sandboxed subshell parser for `/etc/mkinitcpio.d/*.preset` files, extracting `ALL_kver`, `ALL_kerneldest`, `${PRESET}_image`, and `${PRESET}_uki` without caller variable pollution or arbitrary code risks.
@@ -618,7 +681,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.29] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Mirror Topology, Discovery & Transactional Ranking Engine)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Mirror Topology, Discovery & Transactional Ranking Engine)
 - **Universal Ecosystem & Distribution Isolation (`refresh_and_rank_mirrors`)**:
   - Eliminated dangerous assumption that `/etc/pacman.d/mirrorlist` belongs exclusively to Arch Linux x86_64.
   - Implemented dynamic distribution profiling via `/etc/os-release` (`ID`, `ID_LIKE`), architecture detection (`uname -m`), and configured repositories (`pacman-conf -l`).
@@ -647,7 +710,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.28] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Boot & Core OS Health Checks)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Boot & Core OS Health Checks)
 - **Atomic Kernel & Initramfs Resolution (`_resolve_kernel_and_initramfs`)**:
   - Eliminated dangerous cross-filesystem and cross-entry coupling where a kernel on one boot root (e.g., `/boot`) could be paired with an initramfs on another (e.g., `/efi`), creating phantom boot configurations no bootloader entry could load.
   - Bound resolution into strictly indivisible records: BLS Type #1 entries require both kernel and initrd to resolve relative to the same entry root; traditional layouts require both artifacts to coexist under the identical boot directory; degraded fallback is restricted to a single candidate root.
@@ -678,7 +741,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.27] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - System State Snapshot & Telemetry Engine)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - System State Snapshot & Telemetry Engine)
 - **Subshell Isolation, Timestamp Preservation & Injection Immunity (`refresh_state_snapshot` & `dump_software_state_snapshot`)**:
   - Resolved missing timestamp flaw in spinner execution mode: extracted snapshot generation into a dedicated top-level function (`dump_software_state_snapshot`) and safely passed timestamp and output destination via positional arguments (`"$1"`, `"$2"`), preventing subshell variable loss and unquoted shell string injection.
   - Eliminated global namespace pollution by removing nested function declarations inside callers.
@@ -698,7 +761,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.26] - 2026-09-28
 
-### Fixed & Hardened (SRE Architectural Audit - Orphan Package Triage & Safety Engine)
+### Fixed & Hardened (Terra EOS-SRE Architectural Audit - Orphan Package Triage & Safety Engine)
 - **Dependency Classification & Optional-Only Reachability (`triage_orphan_packages`)**:
   - Resolved critical architectural flaw where Tier 2 (Yellow) was unreachable: partitioned candidates into strict orphans (`pacman -Qdtq`) and optional-only reverse dependencies (`pacman -Qdttq` set difference).
   - Replaced misleading "safe to purge", "protected", "pristine", and "zero-residue" claims with accurate SRE terminology ("strict unreferenced", "heuristically sensitive", "excluded from automatic selection"), recognizing pacman's inability to track external user scripts, compiled binaries, or manual workflows.
@@ -715,14 +778,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.25] - 2026-09-27
 
-### Fixed & Hardened (SRE Architectural Audit Priority 4 Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit Priority 4 Remediation)
 - **Universal Multi-Vendor Telemetry in Dynamic Flight Recorder (`run_dynamic_sample`)**:
   - Added native kernel sysfs fallback for AMD Radeon GPUs via `/sys/class/drm/card*/device/` (`gpu_busy_percent`, `mem_info_vram_used`, `mem_info_vram_total`, and GPU hwmon temperature), extending live sampling beyond NVIDIA rigs to AMD community users.
   - Implemented background ping process and temporary file lifecycle cleanup traps (`RETURN`, `INT`, `TERM`), preventing zombie ping processes and `/tmp` residues upon cancellation.
   - Hardened ping packet loss calculation (`awk -F'%' '{sub(/.*[ ,]/, "", $1); print $1+0}'`), resolving edge-case string misparsing that previously grabbed transmitted packet counts instead of actual loss.
   - Metric-aware gateway discovery with P2P VPN tunnel fallback (`1.1.1.1`) and multi-stage sysfs CPU temperature fallback (`coretemp`, `k10temp`, `zenpower`).
 
-### Fixed & Hardened (SRE Architectural Audit Priority 3 Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit Priority 3 Remediation)
 - **Multi-Route Metric Sorting & P2P Tunnel Tolerance (`check_network`)**:
   - Replaced crude single-line default route extraction with metric-aware evaluation (`awk ... | sort -n -k1,1`), accurately selecting the active primary route on multi-interface systems (e.g. wired Ethernet prioritized over Wi-Fi).
   - Added native support for point-to-point VPN and tunnel interfaces (`default dev wg0` / WireGuard, Tailscale, OpenVPN p2p) where no gateway IP exists, validating tunnel health via upstream DNS reachability instead of false route failures.
@@ -733,7 +796,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added robust kernel version fallback (`uname -r >= 5.16`) for `futex_waitv` (fsync) when Python3 is unavailable or restricted.
   - Added fallback GPU name resolution from `vga_info` when `vulkaninfo` is not installed.
 
-### Fixed & Hardened (SRE Architectural Audit Priority 2B Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit Priority 2B Remediation)
 - **Universal Locale & Grammar Independence in Package Integrity (`check_package_integrity`)**:
   - Enforced `LC_ALL=C` across all `pacman -Qk` subshell queries, preventing localized output (e.g. Polish `brakujący plik`, German `fehlende Datei`) from blinding the audit engine on non-English desktop installations.
   - Corrected grammatical regex to match singular `1 missing file` as well as plural `N missing files` (`/[1-9][0-9]* missing file/`).
@@ -746,7 +809,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Comprehensive Process Lock Detection (`check_pacman_lock`)**:
   - Expanded process detection regex to include `pikaur`, `makepkg`, and `eos-update`. Added `lsof` fallback when `fuser` (`psmisc`) is not installed.
 
-### Fixed & Hardened (SRE Architectural Audit Priority 2A Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit Priority 2A Remediation)
 - **Immediate Root Privilege Guardrail in Standalone Hub (`run_software_updates`)**:
   - Enforced an upfront non-root execution barrier (`EUID == 0`) at the very top of `run_software_updates()`, completely blocking discovery probes (`yay -Qua`, `uv self update`, `goose update`) from ever executing under `sudo` or as root.
   - Prevents root-owned cache contamination in `/root/.cache` and eliminates user home directory permission hijacking.
@@ -760,7 +823,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Graceful Local DB Fallback for Partial Upgrade Risk (`check_partial_upgrade_risk`)**:
   - Added fallback evaluation using `pacman -Qu` when `checkupdates` (`pacman-contrib`) is unavailable, enabling immediate partial upgrade risk detection even without optional contrib utilities.
 
-### Fixed & Hardened (SRE Architectural Audit Priority 1 Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit Priority 1 Remediation)
 - **Universal Multi-Kernel & UKI Resolution Hardening (`_resolve_kernel_and_initramfs`)**:
   - Implemented boundary-safe regex matching (`^(.*[-_])?${pkgb}([-_.][0-9].*)?$`) for Unified Kernel Images (`.efi`), eliminating substring collisions where `arch-linux-lts.efi` or `linux-zen.efi` falsely matched plain `linux`.
   - Added multi-candidate path scanning across `/EFI/Linux`, `/EFI/BOOT`, and boot roots.
@@ -781,7 +844,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Temporary File Lifecycle & Trap Cleanup (`run_guarded_upgrade`)**:
   - Registered `tmp_repo` and `tmp_aur` in the function's `RETURN` cleanup trap (`_cleanup_guarded_upgrade`), ensuring zero `/tmp` orphan residues even upon Ctrl+C interruption.
 
-### Fixed & Hardened (SRE Architectural Audit 2.20 Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit 2.20 Remediation)
 - **Elimination of Hybrid GPU Model-Driver Mismatch (`check_gpu` & `check_gpu_errors`)**:
   - Replaced crude single-line extraction with discrete PCI device block scanning (`lspci -k`).
   - Resolved fatal desynchronization on hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU) where NVIDIA temperature was falsely assigned to an Intel GPU label.
@@ -804,7 +867,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.24] - 2026-09-27
 
-### Fixed & Hardened (SRE Architectural Audit 2.21/2.22 Remediation)
+### Fixed & Hardened (Luna SRE Architectural Audit 2.21/2.22 Remediation)
 - **Elimination of Arithmetic Expansion Syntax Trap in Orphan Audit (`check_orphan_packages`)**:
   - Replaced defective `$(( ... | wc -l ))` construct with isolated standard command output parsing via `mktemp`.
   - Disentangled genuine 0-orphan states (`exit 1` without stderr) from ALPM DB lock contention or query corruption (`WARN ⚠` upon non-empty stderr).

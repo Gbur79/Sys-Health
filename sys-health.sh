@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Arch System Health & Diagnostics v2.64
+# Arch System Health & Diagnostics v2.65
 # Read-only health audit + AI Agent report generator + optional maintenance
 # Arch Linux & derivatives (EndeavourOS, Manjaro, CachyOS, etc.)
 # Unofficial community project - Not affiliated with EndeavourOS or Arch Linux
@@ -8,7 +8,7 @@
 
 set -o pipefail
 
-VERSION="2.64"
+VERSION="2.65"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/system-health"
 LOG_FILE="$STATE_DIR/system-health.log"
 SUMMARY_FILE="$STATE_DIR/summary.json"
@@ -4771,14 +4771,41 @@ _classify_gpu_pcie_fault() {
     fi
 }
 
-# [SRE-AUDIT: CERTIFIED | Neon v2.64 | PATCH-053/PATCH-066 | Fixtures: test-suite.sh Part 22]
+# [SRE-AUDIT: CERTIFIED | Neon v2.65 | PATCH-053/PATCH-066/PATCH-068 | Fixtures: test-suite.sh Part 22]
 check_previous_boot() {
+    local xorg_abi_res=""
+    xorg_abi_res="$(_check_xorg_abi_mismatch_logs "${SYS_HEALTH_ROOT:-}" || true)"
+
     local has_prev_boot=false
     if journalctl --list-boots --no-pager 2>/dev/null | grep -qE -- '^[[:space:]]*-1[[:space:]]'; then
         has_prev_boot=true
     fi
 
     if ! $has_prev_boot; then
+        if [[ "$xorg_abi_res" == ABI_MISMATCH\|* ]]; then
+            local x_file="" x_mod="" x_abi="" x_rest=""
+            x_rest="${xorg_abi_res#ABI_MISMATCH|}"
+            x_file="${x_rest%%|*}"
+            x_rest="${x_rest#*|}"
+            x_mod="${x_rest%%|*}"
+            x_abi="${x_rest#*|}"
+            add_row "Previous session shutdown" "WARN ⚠ (Xorg ABI mismatch in ${x_file}: ${x_mod}, ABI ${x_abi})"
+            ((WARNINGS++))
+            log "HEALTH previous_boot=WARN xorg_abi_mismatch=YES file=${x_file} module=${x_mod} abi=${x_abi}"
+            {
+                echo "### PREVIOUS BOOT / XORG VIDEO DRIVER ABI MISMATCH"
+                echo "Log file: /var/log/${x_file}"
+                echo "Failed module: ${x_mod} (server ABI: ${x_abi})"
+                echo "Remediation recommendations:"
+                echo "  1. On Wayland-only sessions (no /usr/share/xsessions/*.desktop), switch SDDM to Wayland:"
+                echo "     Create /etc/sddm.conf.d/10-wayland.conf with [General] DisplayServer=wayland"
+                echo "     (Verify /etc/sddm.conf does not override DisplayServer.)"
+                echo "  2. For multi-monitor / MST setups, sync /var/lib/sddm/.config/kwinoutputconfig.json."
+                echo "  3. If an X11 greeter/session is required, align xorg-server and GPU driver ABI versions."
+                echo ""
+            } >> "$LOG_FILE"
+            return
+        fi
         add_row "Previous session shutdown" "INFO ℹ (no previous boot record in journal)"
         log "HEALTH previous_boot=INFO no_record"
         return
@@ -4811,6 +4838,28 @@ check_previous_boot() {
             [[ -n "$kernel_panic" ]] && echo "Kernel crash in previous boot (-1): $kernel_panic"
             [[ -n "$journal_unclean" ]] && echo "Journald notice: $journal_unclean"
             [[ -n "$fsck_recovery" ]] && echo "Filesystem recovery on boot: $fsck_recovery"
+            echo ""
+        } >> "$LOG_FILE"
+    elif [[ "$xorg_abi_res" == ABI_MISMATCH\|* ]]; then
+        local x_file="" x_mod="" x_abi="" x_rest=""
+        x_rest="${xorg_abi_res#ABI_MISMATCH|}"
+        x_file="${x_rest%%|*}"
+        x_rest="${x_rest#*|}"
+        x_mod="${x_rest%%|*}"
+        x_abi="${x_rest#*|}"
+        add_row "Previous session shutdown" "WARN ⚠ (Xorg ABI mismatch in ${x_file}: ${x_mod}, ABI ${x_abi})"
+        ((WARNINGS++))
+        log "HEALTH previous_boot=WARN xorg_abi_mismatch=YES file=${x_file} module=${x_mod} abi=${x_abi}"
+        {
+            echo "### PREVIOUS BOOT / XORG VIDEO DRIVER ABI MISMATCH"
+            echo "Log file: /var/log/${x_file}"
+            echo "Failed module: ${x_mod} (server ABI: ${x_abi})"
+            echo "Remediation recommendations:"
+            echo "  1. On Wayland-only sessions (no /usr/share/xsessions/*.desktop), switch SDDM to Wayland:"
+            echo "     Create /etc/sddm.conf.d/10-wayland.conf with [General] DisplayServer=wayland"
+            echo "     (Verify /etc/sddm.conf does not override DisplayServer.)"
+            echo "  2. For multi-monitor / MST setups, sync /var/lib/sddm/.config/kwinoutputconfig.json."
+            echo "  3. If an X11 greeter/session is required, align xorg-server and GPU driver ABI versions."
             echo ""
         } >> "$LOG_FILE"
     elif [[ -n "$journal_unclean" || -n "$fsck_recovery" || -n "$kernel_panic" ]]; then
@@ -7512,11 +7561,206 @@ _check_deprecated_intel_xorg_driver() {
     return 1
 }
 
-# [SRE-AUDIT: CERTIFIED | Argon v2.62 | PATCH-054 | Fixtures: test-suite.sh Part 23]
+# [SRE-AUDIT: CERTIFIED | Neon v2.65 | PATCH-068 | Fixtures: test-suite.sh Part 9/22/23]
+# Returns 0 and prints effective [General] DisplayServer (lowercased, or "unset")
+# if display-manager.service resolves to sddm.service; returns 1 otherwise.
+# Precedence per sddm.conf(5) & ConfigReader (lowest -> highest; last wins):
+#   /usr/lib/sddm/sddm.conf.d/*.conf -> /etc/sddm.conf.d/*.conf -> /etc/sddm.conf
+_get_sddm_display_server() {
+    local root="${1:-${SYS_HEALTH_ROOT:-}}"
+    local dm_link="${root}/etc/systemd/system/display-manager.service"
+    [[ -L "$dm_link" ]] || return 1
+
+    local dm_target=""
+    dm_target="$(readlink "$dm_link" 2>/dev/null || true)"
+    [[ "${dm_target##*/}" == "sddm.service" ]] || return 1
+
+    local d="" f=""
+    local -a cfg_files=()
+    for d in "${root}/usr/lib/sddm/sddm.conf.d" "${root}/etc/sddm.conf.d"; do
+        [[ -d "$d" ]] || continue
+        local -a dir_files=()
+        for f in "$d"/*.conf; do
+            [[ -f "$f" && -r "$f" ]] && dir_files+=("$f")
+        done
+        if (( ${#dir_files[@]} > 0 )); then
+            while IFS= read -r f; do
+                [[ -n "$f" ]] && cfg_files+=("$f")
+            done < <(printf '%s\n' "${dir_files[@]}" | LC_ALL=C sort)
+        fi
+    done
+    [[ -f "${root}/etc/sddm.conf" && -r "${root}/etc/sddm.conf" ]] && cfg_files+=("${root}/etc/sddm.conf")
+
+    if (( ${#cfg_files[@]} == 0 )); then
+        printf 'unset\n'
+        return 0
+    fi
+
+    awk '
+        FNR == 1 { in_general = 0 }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line ~ /^[[:space:]]*($|[#;])/) next
+            if (line ~ /^[[:space:]]*\[[^]]+\][[:space:]]*$/) {
+                sec = line
+                sub(/^[[:space:]]*\[/, "", sec)
+                sub(/\][[:space:]]*$/, "", sec)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
+                in_general = (tolower(sec) == "general") ? 1 : 0
+                next
+            }
+            if (in_general && line ~ /^[[:space:]]*[^=]+=[[:space:]]*.*$/) {
+                eq = index(line, "=")
+                key = substr(line, 1, eq - 1)
+                val = substr(line, eq + 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+                if (tolower(key) == "displayserver") {
+                    ds = tolower(val)
+                }
+            }
+        }
+        END {
+            print (ds == "" ? "unset" : ds)
+        }
+    ' "${cfg_files[@]}"
+}
+
+# Audits SDDM DisplayServer against available Wayland/X11 session files (PATCH-068).
+# Outputs: WARN_X11|<effective_ds> or INFO_KWIN_CFG|<connected_monitor_count>; returns 1 if clean/not SDDM.
+_check_sddm_wayland_session_hygiene() {
+    local root="${1:-${SYS_HEALTH_ROOT:-}}"
+    local ds=""
+    ds="$(_get_sddm_display_server "$root")" || return 1
+
+    local wayland_cnt=0 xsession_cnt=0 f=""
+    local has_plasma_wl=false
+    for f in "${root}/usr/share/wayland-sessions"/*.desktop; do
+        if [[ -f "$f" ]]; then
+            ((wayland_cnt++))
+            [[ "${f##*/}" == *plasma* ]] && has_plasma_wl=true
+        fi
+    done
+    for f in "${root}/usr/share/xsessions"/*.desktop; do
+        [[ -f "$f" ]] && ((xsession_cnt++))
+    done
+
+    if (( wayland_cnt >= 1 && xsession_cnt == 0 )); then
+        if [[ "$ds" == "x11" || "$ds" == "x11-user" || "$ds" == "unset" ]]; then
+            printf 'WARN_X11|%s\n' "$ds"
+            return 0
+        fi
+    fi
+
+    if [[ "$ds" == "wayland" ]] && $has_plasma_wl; then
+        local mon_cnt=0 st_file="" st_val=""
+        for st_file in "${root}/sys/class/drm"/card*-*/status; do
+            [[ -r "$st_file" ]] || continue
+            st_val=""
+            { IFS= read -r st_val < "$st_file"; } 2>/dev/null || true
+            [[ "$st_val" == "connected" ]] && ((mon_cnt++))
+        done
+        if (( mon_cnt > 1 )); then
+            local sddm_home="${root}/var/lib/sddm"
+            local sddm_cfg="${sddm_home}/.config"
+            local sddm_kwin="${sddm_cfg}/kwinoutputconfig.json"
+            # Avoid false alarms when non-root cannot traverse/read /var/lib/sddm/.config (Permission denied)
+            if [[ -d "$sddm_home" && -r "$sddm_home" && -x "$sddm_home" ]]; then
+                if [[ ! -e "$sddm_cfg" ]]; then
+                    printf 'INFO_KWIN_CFG|%s\n' "$mon_cnt"
+                    return 0
+                elif [[ -d "$sddm_cfg" && -r "$sddm_cfg" && -x "$sddm_cfg" && ! -e "$sddm_kwin" ]]; then
+                    printf 'INFO_KWIN_CFG|%s\n' "$mon_cnt"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    return 1
+}
+
+# Detects pending major xorg-server version bump with legacy nvidia-*xx-utils and X11 SDDM greeter (PATCH-068).
+# Outputs: RISK|<old_ver>|<new_ver>|<legacy_pkg>|<display_server>
+_check_xorg_server_major_bump_risk() {
+    local repo_raw="${1:-}"
+    local root="${2:-${SYS_HEALTH_ROOT:-}}"
+    [[ -n "$repo_raw" ]] || return 1
+
+    local old_ver="" new_ver=""
+    local line=""
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^xorg-server[[:space:]]+([^[:space:]]+)[[:space:]]+-\>[[:space:]]+([^[:space:]]+) ]]; then
+            old_ver="${BASH_REMATCH[1]}"
+            new_ver="${BASH_REMATCH[2]}"
+            break
+        fi
+    done <<< "$repo_raw"
+    [[ -n "$old_ver" && -n "$new_ver" ]] || return 1
+
+    local old_no_epoch="${old_ver#*:}"
+    local new_no_epoch="${new_ver#*:}"
+    local old_major="${old_no_epoch%%[.-]*}"
+    local new_major="${new_no_epoch%%[.-]*}"
+    [[ "$old_major" =~ ^[0-9]+$ && "$new_major" =~ ^[0-9]+$ ]] || return 1
+    (( old_major != new_major )) || return 1
+
+    local legacy_pkg="" pkg_name="" pkg_ver=""
+    while IFS=$'\t' read -r pkg_name pkg_ver; do
+        if [[ "$pkg_name" =~ ^nvidia-[0-9]+xx-utils$ ]]; then
+            legacy_pkg="$pkg_name"
+            break
+        fi
+    done < <(_query_alpm_nv_pkgs "$root")
+    [[ -n "$legacy_pkg" ]] || return 1
+
+    local ds=""
+    ds="$(_get_sddm_display_server "$root")" || return 1
+    if [[ "$ds" == "x11" || "$ds" == "x11-user" || "$ds" == "unset" ]]; then
+        printf 'RISK|%s|%s|%s|%s\n' "$old_ver" "$new_ver" "$legacy_pkg" "$ds"
+        return 0
+    fi
+    return 1
+}
+
+# Scans Xorg.0.log / Xorg.0.log.old for Video Driver ABI mismatch + no screens found (PATCH-068).
+# Suppresses stale pre-boot logs when SDDM DisplayServer=wayland is already active.
+# Outputs: ABI_MISMATCH|<filename>|<module>|<abi_version>
+_check_xorg_abi_mismatch_logs() {
+    local root="${1:-${SYS_HEALTH_ROOT:-}}"
+    local ds=""
+    ds="$(_get_sddm_display_server "$root" || true)"
+
+    local btime=0
+    if [[ -r "${root}/proc/stat" ]]; then
+        btime="$(awk '/^btime / {print $2; exit}' "${root}/proc/stat" 2>/dev/null || echo 0)"
+    fi
+    [[ "$btime" =~ ^[0-9]+$ ]] || btime=0
+
+    local lf="" log_mtime=0 mod_name="" abi_ver=""
+    for lf in "${root}/var/log/Xorg.0.log" "${root}/var/log/Xorg.0.log.old"; do
+        [[ -f "$lf" && -r "$lf" ]] || continue
+        if [[ "$ds" == "wayland" && "$btime" -gt 0 ]]; then
+            log_mtime="$(stat -c %Y "$lf" 2>/dev/null || echo 0)"
+            [[ "$log_mtime" =~ ^[0-9]+$ ]] || log_mtime=0
+            (( log_mtime < btime )) && continue
+        fi
+        if grep -aqi 'module requirement mismatch' "$lf" && grep -aqi 'no screens found' "$lf"; then
+            mod_name="$(sed -nE 's/.*Failed to load module "([A-Za-z0-9_.-]+)".*module requirement mismatch.*/\1/Ip' "$lf" | head -n 1 || true)"
+            abi_ver="$(sed -nE 's/.*video driver ABI version of ([0-9]+\.[0-9]+).*/\1/Ip' "$lf" | head -n 1 || true)"
+            printf 'ABI_MISMATCH|%s|%s|%s\n' "${lf##*/}" "${mod_name:-gpu}" "${abi_ver:-unknown}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# [SRE-AUDIT: CERTIFIED | Neon v2.65 | PATCH-054/PATCH-068 | Fixtures: test-suite.sh Part 23]
 check_desktop_session_hygiene() {
-    local auth_result="" pam_result=""
+    local auth_result="" pam_result="" sddm_wayland_res=""
     local has_issue=false
     local -a issues=()
+    local -a info_notes=()
 
     if auth_result="$(_check_session_authority_ownership)"; then
         has_issue=true
@@ -7538,6 +7782,22 @@ check_desktop_session_hygiene() {
         log "HEALTH desktop_session_hygiene=WARN deprecated_intel_ddx pkg=xf86-video-intel"
     fi
 
+    if sddm_wayland_res="$(_check_sddm_wayland_session_hygiene "${SYS_HEALTH_ROOT:-}")"; then
+        case "$sddm_wayland_res" in
+            WARN_X11\|*)
+                local eff_ds="${sddm_wayland_res#WARN_X11|}"
+                has_issue=true
+                issues+=("SDDM DisplayServer=${eff_ds} on Wayland-only system (create /etc/sddm.conf.d/10-wayland.conf; check /etc/sddm.conf & kwinoutputconfig.json)")
+                log "HEALTH desktop_session_hygiene=WARN sddm_x11_wayland_only display_server=${eff_ds}"
+                ;;
+            INFO_KWIN_CFG\|*)
+                local mon_cnt="${sddm_wayland_res#INFO_KWIN_CFG|}"
+                info_notes+=("SDDM Wayland active with ${mon_cnt} monitors but /var/lib/sddm/.config/kwinoutputconfig.json is missing")
+                log "HEALTH desktop_session_hygiene=INFO sddm_kwinoutputconfig_missing monitors=${mon_cnt}"
+                ;;
+        esac
+    fi
+
     if $has_issue; then
         local summary_msg=""
         printf -v summary_msg '%s; ' "${issues[@]}"
@@ -7550,6 +7810,8 @@ check_desktop_session_hygiene() {
                 printf '%s\n' "$summary_msg"
             } >> "$LOG_FILE"
         fi
+    elif (( ${#info_notes[@]} > 0 )); then
+        add_row "Desktop session hygiene" "PASS ✔ (INFO: ${info_notes[*]})" "SYS"
     else
         add_row "Desktop session hygiene" "PASS ✔" "SYS"
         log "HEALTH desktop_session_hygiene=PASS"
@@ -9731,6 +9993,11 @@ generate_summary_json() {
                         summary="Previous boot logged GPU driver crash or ring timeout before restart"
                         fix="Inspect previous boot kernel/compositor logs (journalctl -b -1 -k) and verify GPU driver/kernel compatibility"
                         risk="HIGH"
+                    elif [[ "$rest" =~ xorg_abi_mismatch=YES ]]; then
+                        code="XORG_VIDEO_DRIVER_ABI_MISMATCH"
+                        summary="Xorg failed to load GPU driver due to Video Driver ABI mismatch (no screens found)"
+                        fix="On Wayland-only sessions, configure SDDM with DisplayServer=wayland in /etc/sddm.conf.d/10-wayland.conf (check /etc/sddm.conf precedence), or align driver and xorg-server ABI versions"
+                        risk="HIGH"
                     else
                         code="SYS_UNCLEAN_SHUTDOWN"
                         summary="Previous session crashed or was uncleanly stopped"
@@ -9938,6 +10205,11 @@ generate_summary_json() {
                         summary="xf86-video-intel package installed; causes window manager crashes and login loops on modern Intel GPUs"
                         fix="sudo pacman -R xf86-video-intel (modesetting driver is built into xorg-server)"
                         risk="MEDIUM"
+                    elif [[ "$rest" =~ sddm_x11_wayland_only ]]; then
+                        code="SDDM_X11_ON_WAYLAND_ONLY"
+                        summary="SDDM is configured for X11/default on a Wayland-only system (no xsessions); xorg-server major ABI bumps can break graphical login"
+                        fix="Create /etc/sddm.conf.d/10-wayland.conf with [General] DisplayServer=wayland (verify /etc/sddm.conf does not override it) and sync /var/lib/sddm/.config/kwinoutputconfig.json for multi-monitor/MST setups"
+                        risk="HIGH"
                     fi
                     ;;
                 desktop_indexers)
@@ -14065,6 +14337,24 @@ run_guarded_upgrade() {
         if (( ${#core_detected[@]} > 0 )); then
             echo ""
             warn "Critical system packages detected in transaction: ${core_detected[*]}"
+        fi
+
+        local xorg_abi_risk=""
+        if xorg_abi_risk="$(_check_xorg_server_major_bump_risk "$repo_raw" "")"; then
+            local xr_rest="" xr_old="" xr_new="" xr_pkg="" xr_ds=""
+            xr_rest="${xorg_abi_risk#RISK|}"
+            xr_old="${xr_rest%%|*}"
+            xr_rest="${xr_rest#*|}"
+            xr_new="${xr_rest%%|*}"
+            xr_rest="${xr_rest#*|}"
+            xr_pkg="${xr_rest%%|*}"
+            xr_ds="${xr_rest#*|}"
+            echo ""
+            warn "Pre-Flight ABI Risk: Major xorg-server bump (${xr_old} -> ${xr_new}) with legacy ${xr_pkg} and SDDM DisplayServer=${xr_ds}!"
+            info "  › Legacy NVIDIA Xorg drivers (nvidia_drv.so) can reject a new Video Driver ABI and prevent X11 greeter startup."
+            info "  › Tip: On Wayland-only sessions, switch SDDM to DisplayServer=wayland in /etc/sddm.conf.d/10-wayland.conf"
+            info "    (verify /etc/sddm.conf does not override DisplayServer) and sync /var/lib/sddm/.config/kwinoutputconfig.json for multi-monitor/MST."
+            info "  › Note: xorg-xwayland operates independently of nvidia_drv.so and is unaffected by Xorg Video Driver ABI bumps."
         fi
     elif ! $force_refresh; then
         ok "Official repositories: UP TO DATE (0 pending updates)."

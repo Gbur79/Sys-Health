@@ -1,14 +1,14 @@
 # Arch System Health & Diagnostics (`sys-health`)
 
 [![Arch Linux](https://img.shields.io/badge/Arch%20Linux-Compatible-blue?logo=archlinux)](https://archlinux.org/)
-[![Version: 2.64](https://img.shields.io/badge/Version-2.64-orange.svg)](CHANGELOG.md)
-[![Hermetic SRE Tests](https://img.shields.io/badge/SRE%20Tests-161%2F161%20Passing-brightgreen.svg)](dev-tools/test-suite.sh)
+[![Version: 2.65](https://img.shields.io/badge/Version-2.65-orange.svg)](CHANGELOG.md)
+[![Hermetic SRE Tests](https://img.shields.io/badge/SRE%20Tests-168%2F168%20Passing-brightgreen.svg)](dev-tools/test-suite.sh)
 [![Changelog](https://img.shields.io/badge/Changelog-Keep%20a%20Changelog-brightgreen.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 An interactive TUI diagnostic suite, deterministic system health auditor, guarded upgrade engine, and AI-assisted telemetry bridge for **Arch Linux and Arch-based distributions** (EndeavourOS, CachyOS, Manjaro, etc.).
 
-> **Disclaimer:** This is an independent, unofficial open-source community project. It is **not** developed, maintained, or endorsed by the EndeavourOS team or Arch Linux. It is designed to assist users in understanding, inspecting, and maintaining their systems safely..
+> **Disclaimer:** This is an independent, unofficial open-source community project. It is **not** developed, maintained, or endorsed by the EndeavourOS team or Arch Linux. It is designed to assist users in understanding, inspecting, and maintaining their systems safely.
 
 ---
 
@@ -289,7 +289,7 @@ Every release, bugfix, and patch blueprint must pass the hermetic test suite bef
 ./dev-tools/test-suite.sh
 ```
 * **100% Mocked Roots:** Executes in isolated sandboxes (`SYS_HEALTH_ROOT`) without host mutations.
-* **Coverage:** 161 deterministic assertions across 25 test suites covering Arch canonical paths, Manjaro versioned kernels, multi-initrd microcodes, systemd-boot (BLS Type #1), UKI (Type #2), Dracut, Booster, DAC permission boundaries, Safe Deep Clean, ALPM Orphan Cascade Protection, checkupdates error resilience & core package parity, Universal Multi-GPU Gaming Readiness, Host Firewall detection, Arch Audit CVEs, Hardware Firmware (fwupd) updates, Previous Session Shutdown & Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & PCIe Link Audit, Multi-Kernel NVIDIA Coverage & ABI Mismatch Detection, Standalone Software Telemetry & Selective Post-Update Sync, Partial-Run `summary.json` Preservation, Remediation Code Coverage & Scope Anti-Poisoning, and Axis 7/8 + Parallel Full-Monolith `SC2154`/`SC2155` & README Sync Verification Tooling.
+* **Coverage:** 168 deterministic assertions across 25 test suites covering Arch canonical paths, Manjaro versioned kernels, multi-initrd microcodes, systemd-boot (BLS Type #1), UKI (Type #2), Dracut, Booster, DAC permission boundaries, Safe Deep Clean, ALPM Orphan Cascade Protection, checkupdates error resilience & core package parity, Universal Multi-GPU Gaming Readiness, Host Firewall detection, Arch Audit CVEs, Hardware Firmware (fwupd) updates, Previous Session Shutdown & Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & PCIe Link Audit, Multi-Kernel NVIDIA Coverage & ABI Mismatch Detection, SDDM `DisplayServer` Wayland-Only Hygiene, `xorg-server` Major ABI Bump Preflight & `Xorg.0.log` ABI Diagnostics, Standalone Software Telemetry & Selective Post-Update Sync, Partial-Run `summary.json` Preservation, Remediation Code Coverage & Scope Anti-Poisoning, and Axis 7/8 + Parallel Full-Monolith `SC2154`/`SC2155` & README Sync Verification Tooling.
 
 ---
 

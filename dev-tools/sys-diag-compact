@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# sys-diag-compact: Ultra-Low-Token System Triage & Diagnostics
+# Designed for eos-admin AI Assistant & EndeavourOS / Arch Workstations
+# Delivers high-density system telemetry in ~25 lines (150-250 tokens)
+# 100% Read-Only, Safe, Zero Host Mutation
+# ==============================================================================
+
+set -euo pipefail
+
+OUTPUT_JSON=0
+if [[ "${1:-}" == "--json" || "${1:-}" == "-j" ]]; then
+    OUTPUT_JSON=1
+fi
+
+# 1. System Core
+HOSTNAME_VAL="$(uname -n)"
+KERNEL_VAL="$(uname -r)"
+UPTIME_VAL="$(uptime -p 2>/dev/null || uptime | sed -E 's/.*up +([^,]+), .*/up \1/')"
+SESSION_VAL="${XDG_SESSION_TYPE:-unknown}"
+DESKTOP_VAL="${XDG_CURRENT_DESKTOP:-unknown}"
+
+# Bootloader detection (dynamic)
+BOOTLOADER="unknown"
+if [[ -d /sys/firmware/efi ]]; then
+    if bootctl is-installed &>/dev/null; then
+        BOOTLOADER="systemd-boot (UEFI)"
+    elif [[ -f /boot/grub/grub.cfg || -f /boot/efi/EFI/endeavouros/grubx64.efi || -f /boot/efi/EFI/arch/grubx64.efi ]]; then
+        BOOTLOADER="GRUB (UEFI)"
+    elif [[ -f /boot/limine.conf || -f /boot/limine/limine.conf ]]; then
+        BOOTLOADER="Limine (UEFI)"
+    else
+        BOOTLOADER="UEFI (custom/UKI)"
+    fi
+else
+    BOOTLOADER="BIOS/Legacy"
+fi
+
+# 2. GPU & DKMS
+GPU_INFO="none"
+if command -v nvidia-smi &>/dev/null; then
+    GPU_RAW="$(nvidia-smi --query-gpu=name,driver_version,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null || true)"
+    if [[ -n "$GPU_RAW" ]]; then
+        IFS=',' read -r g_name g_drv g_temp g_util g_mem_u g_mem_t <<< "$GPU_RAW"
+        GPU_INFO="$(echo "$g_name" | xargs) (drv $(echo "$g_drv" | xargs)) | $(echo "$g_temp" | xargs)°C | util: $(echo "$g_util" | xargs)% | VRAM: $(echo "$g_mem_u" | xargs)M/$(echo "$g_mem_t" | xargs)M"
+    fi
+elif [[ -d /sys/class/drm ]]; then
+    card_drv="$(lspci -k 2>/dev/null | grep -A 2 -E "(VGA|3D)" | grep "Kernel driver" | awk '{print $NF}' | paste -sd, - || echo "unknown")"
+    GPU_INFO="DRM driver: ${card_drv:-unknown}"
+fi
+
+DKMS_STATUS="$( (dkms status 2>/dev/null || true) | awk -F: '{print $1}' | paste -sd ';' - | sed 's/;/; /g' )"
+[[ -z "$DKMS_STATUS" ]] && DKMS_STATUS="none"
+
+# 3. Failed Services
+SYS_FAILED="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd, - || true)"
+[[ -z "$SYS_FAILED" ]] && SYS_FAILED="0 (all clear)"
+
+USER_FAILED="n/a"
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "${XDG_RUNTIME_DIR}/bus" ]]; then
+    USER_FAILED="$(systemctl --user --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd, - || true)"
+    [[ -z "$USER_FAILED" ]] && USER_FAILED="0 (all clear)"
+fi
+
+# 4. Storage Pressure (critical mounts)
+STORAGE_SUMMARY="$(findmnt -t ext4,btrfs,xfs,f2fs,vfat -rno TARGET,USE%,AVAIL 2>/dev/null | awk '{printf "%s:%s (%s free) ", $1, $2, $3}' || echo "unknown")"
+
+# 5. Network & Resolver
+DEF_ROUTE="$(ip -j route show default 2>/dev/null | jq -r '.[0] | "\(.dev) via \(.gateway)"' 2>/dev/null || true)"
+[[ -z "$DEF_ROUTE" ]] && DEF_ROUTE="offline / no default route"
+
+GW_IP="$(awk '{print $3}' <<< "$DEF_ROUTE" || true)"
+GW_PING="n/a"
+if [[ -n "$GW_IP" && "$GW_IP" != "via" ]]; then
+    if ping -c 1 -W 1 "$GW_IP" &>/dev/null; then
+        GW_PING="OK"
+    else
+        GW_PING="FAIL"
+    fi
+fi
+
+NAMESERVERS="$(grep -E "^nameserver" /etc/resolv.conf 2>/dev/null | awk '{print $2}' | paste -sd, - || echo "none")"
+VPN_ACTIVE="none"
+if ip link show 2>/dev/null | grep -qE "(wg[0-9]|tun[0-9]|proton|airvpn)"; then
+    VPN_ACTIVE="$(ip -br link 2>/dev/null | grep -E "(wg[0-9]|tun[0-9]|proton|airvpn)" | awk '{print $1}' | paste -sd, -)"
+fi
+
+# 6. Package & Maintenance State
+ORPHANS_COUNT="$( (pacman -Qtdq 2>/dev/null || true) | wc -l)"
+PACNEW_COUNT="$( (find /etc -name "*.pacnew" 2>/dev/null || true) | wc -l)"
+
+PACMAN_LOCKED="no"
+PACMAN_DB="$(pacman-conf DBPath 2>/dev/null || echo "/var/lib/pacman")"
+[[ -f "${PACMAN_DB}/db.lck" ]] && PACMAN_LOCKED="yes (db.lck present)"
+
+SYS_HEALTH_SUMMARY="not available"
+SUMMARY_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/system-health/summary.json"
+if [[ -f "$SUMMARY_FILE" ]] && command -v jq &>/dev/null; then
+    SYS_HEALTH_SUMMARY="$(jq -c '{status, errors: .counts.errors, warnings: .counts.warnings, flagged}' "$SUMMARY_FILE" 2>/dev/null || echo "corrupt")"
+fi
+
+# 7. Journal Errors (deduplicated top 6)
+JOURNAL_ERRORS=()
+while IFS= read -r line; do
+    [[ -n "$line" ]] && JOURNAL_ERRORS+=("$line")
+done < <(journalctl -p 3 -xb --no-pager 2>/dev/null | awk '{
+    $1=""; $2=""; $3=""; $4="";
+    sub(/^[ \t]+/, "");
+    sub(/^[a-zA-Z0-9_\.-]+(\[[0-9]+\])?: /, "");
+    print $0
+}' | grep -v '^$' | sort | uniq -c | sort -nr | head -n 6 || true)
+
+# ------------------------------------------------------------------------------
+# JSON Output Mode
+# ------------------------------------------------------------------------------
+if (( OUTPUT_JSON == 1 )) && command -v jq &>/dev/null; then
+    health_json="null"
+    if jq -e . <<< "$SYS_HEALTH_SUMMARY" &>/dev/null; then
+        health_json="$SYS_HEALTH_SUMMARY"
+    else
+        health_json="$(jq -n --arg h "$SYS_HEALTH_SUMMARY" '$h')"
+    fi
+
+    jq -n \
+        --arg hostname "$HOSTNAME_VAL" \
+        --arg kernel "$KERNEL_VAL" \
+        --arg uptime "$UPTIME_VAL" \
+        --arg session "$SESSION_VAL" \
+        --arg desktop "$DESKTOP_VAL" \
+        --arg bootloader "$BOOTLOADER" \
+        --arg gpu "$GPU_INFO" \
+        --arg dkms "$DKMS_STATUS" \
+        --arg sys_failed "$SYS_FAILED" \
+        --arg user_failed "$USER_FAILED" \
+        --arg storage "$STORAGE_SUMMARY" \
+        --arg route "$DEF_ROUTE" \
+        --arg gw_ping "$GW_PING" \
+        --arg dns "$NAMESERVERS" \
+        --arg vpn "$VPN_ACTIVE" \
+        --argjson orphans "$ORPHANS_COUNT" \
+        --argjson pacnew "$PACNEW_COUNT" \
+        --arg pacman_locked "$PACMAN_LOCKED" \
+        --argjson health "$health_json" \
+        --argjson errors "$(printf '%s\n' "${JOURNAL_ERRORS[@]:-}" | jq -R . | jq -s .)" \
+        '{
+            core: {hostname: $hostname, kernel: $kernel, uptime: $uptime, session: $session, desktop: $desktop, bootloader: $bootloader},
+            gpu: {info: $gpu, dkms: $dkms},
+            services: {system_failed: $sys_failed, user_failed: $user_failed},
+            storage: $storage,
+            network: {route: $route, gw_ping: $gw_ping, dns: $dns, vpn: $vpn},
+            packages: {orphans: $orphans, pacnew: $pacnew, locked: $pacman_locked},
+            sys_health: $health,
+            journal_errors: $errors
+        }'
+    exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# High-Density Text Mode (~20-25 lines)
+# ------------------------------------------------------------------------------
+cat <<EOF
+=== EOS COMPACT SYSTEM TRIAGE [$(date '+%Y-%m-%d %H:%M')] ===
+CORE    : ${HOSTNAME_VAL} | Kernel: ${KERNEL_VAL} | ${UPTIME_VAL}
+ENV     : Desktop: ${DESKTOP_VAL} (${SESSION_VAL}) | Boot: ${BOOTLOADER}
+GPU     : ${GPU_INFO}
+DKMS    : ${DKMS_STATUS}
+FAILED  : System: ${SYS_FAILED} | User: ${USER_FAILED}
+STORAGE : ${STORAGE_SUMMARY}
+NETWORK : Route: ${DEF_ROUTE} (GW Ping: ${GW_PING}) | DNS: ${NAMESERVERS} | VPN: ${VPN_ACTIVE}
+PACKAGES: Orphans: ${ORPHANS_COUNT} | Pacnew: ${PACNEW_COUNT} | Lock: ${PACMAN_LOCKED}
+HEALTH  : ${SYS_HEALTH_SUMMARY}
+JOURNAL ERRORS (p3 deduplicated, top 6):
+EOF
+
+if [[ ${#JOURNAL_ERRORS[@]} -eq 0 ]]; then
+    echo "  (no priority 3 journal errors recorded in current boot)"
+else
+    for err_entry in "${JOURNAL_ERRORS[@]}"; do
+        echo "  $err_entry"
+    done
+fi

@@ -1,0 +1,36 @@
+# Backups and legacy snapshots
+*.bak*
+*.bak_*
+*.bak-*
+sys-health.sh.bak*
+system-health.sh.bak*
+
+# Media and screenshots
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+
+# Cache, temp roots and test artifacts
+.local/
+*.log
+*.tmp
+*~
+.DS_Store
+*.swp
+.pytest_cache/
+__pycache__/
+test-suite-root*
+
+# Internal SRE governance, audit matrices, and AI agent scratchpads (OPSEC - Never push)
+AUDIT_MATRIX.md
+DEVELOPMENT_PROPOSALS.md
+pending-patches.md
+.development-proposals.lock
+OBSERVED_ISSUES.md
+*_PLAN.md
+ROADMAP_STATUS.md
+dev-tools/*.json
+dev-tools/*-generator.py
+
