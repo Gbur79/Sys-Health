@@ -1211,6 +1211,8 @@ test_pci_domain_parsing
 test_smart_virtio_graceful_info() {
     local sub_res=0
     (
+        _sudo_nonint_available() { return 1; }
+        sudo() { return 1; }
         lsblk() {
             echo "vda disk"
         }
@@ -1469,6 +1471,12 @@ test_gpu_wayland_modeset_cold_boot_probe_burst_pass
 test_gpu_wayland_modeset_stalls_warn() {
     local sub_res=0
     (
+        local m_root
+        m_root="$(mktemp -d)"
+        mkdir -p "$m_root/proc"
+        echo "3600.00 12000.00" > "$m_root/proc/uptime"
+        SYS_HEALTH_ROOT="$m_root"
+
         lspci() {
             echo "0000:01:00.0 VGA compatible controller: NVIDIA Corporation GM204 [GeForce GTX 970] (rev a1)"
             echo -e "\tKernel driver in use: nvidia"
@@ -1484,7 +1492,10 @@ test_gpu_wayland_modeset_stalls_warn() {
         WAYLAND_MODESET_WARN_THRESHOLD=5
         ERRORS=0; WARNINGS=0; INFO_COUNT=0; AUDIT_TABLE_HW=""
         check_gpu_errors >/dev/null 2>&1
-        [[ $WARNINGS -eq 1 && "$AUDIT_TABLE_HW" =~ "modeset/atomic commit stalls in Wayland compositor" ]]
+        local ok=1
+        [[ $WARNINGS -eq 1 && "$AUDIT_TABLE_HW" =~ "modeset/atomic commit stalls in Wayland compositor" ]] && ok=0
+        rm -rf "$m_root"
+        exit $ok
     ) || sub_res=$?
 
     if (( sub_res == 0 )); then
