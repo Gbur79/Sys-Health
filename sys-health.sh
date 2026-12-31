@@ -10008,7 +10008,7 @@ generate_summary_json() {
     fi
 
     local warn_list_json="[]"
-    if (( WARNINGS > 0 || ERRORS > 0 )) && command -v jq &>/dev/null; then
+    if ! $keep_audit_counts && (( WARNINGS > 0 || ERRORS > 0 )) && command -v jq &>/dev/null; then
         warn_list_json="$({ grep -E '^HEALTH .*=(WARN|FAIL)' "$LOG_FILE" 2>/dev/null || true; } |
             awk '{print $2}' | cut -d= -f1 | sort -u | jq -R . | jq -s . 2>/dev/null || echo '[]')"
     fi
@@ -10799,9 +10799,29 @@ generate_summary_json() {
         fi
     else
         if [[ "${AUDIT_FULL_RAN:-false}" == "true" || ! -s "$SUMMARY_FILE" ]]; then
+            local fb_errors="${ERRORS:-0}" fb_warnings="${WARNINGS:-0}" fb_status="$status_str"
+            if [[ "${AUDIT_FULL_RAN:-false}" != "true" ]]; then
+                if (( fb_warnings == 0 )); then
+                    if [[ "${PACNEW_CHECK_RAN:-false}" == "true" && "${PACNEW_STATUS:-unknown}" == "WARN" ]]; then
+                        fb_warnings=$(( fb_warnings + 1 ))
+                    fi
+                    if [[ "${MIRROR_CHECK_RAN:-false}" == "true" && "${MIRROR_STATUS:-unknown}" == "WARN" ]]; then
+                        fb_warnings=$(( fb_warnings + 1 ))
+                    fi
+                fi
+                if (( fb_errors > 0 )); then
+                    fb_status="ACTION_REQUIRED"
+                elif (( fb_warnings > 0 )); then
+                    fb_status="REVIEW_WARNINGS"
+                elif (( ${#ROOT_SKIPPED_CHECKS[@]} > 0 )); then
+                    fb_status="PARTIAL_AUDIT"
+                else
+                    fb_status="ALL_CLEAR"
+                fi
+            fi
             local tmp_summary="${SUMMARY_FILE}.tmp.$$"
             if printf '{"status": "%s", "audit_complete": %s, "root_skipped_checks": %s, "errors": %d, "warnings": %d, "firmware": {"available": %s, "updates_count": %d}, "security": {"high_risk_count": %d}, "firewall": {"active": %s, "backend": "%s"}}\n' \
-                "$status_str" "$audit_complete_json" "$root_skipped_json" "${ERRORS:-0}" "${WARNINGS:-0}" "${FIRMWARE_AVAILABLE:-false}" "${FIRMWARE_UPDATES_COUNT:-0}" \
+                "$fb_status" "$audit_complete_json" "$root_skipped_json" "$fb_errors" "$fb_warnings" "${FIRMWARE_AVAILABLE:-false}" "${FIRMWARE_UPDATES_COUNT:-0}" \
                 "${ARCH_AUDIT_HIGH_RISK_COUNT:-0}" "${FIREWALL_ACTIVE:-false}" "${FIREWALL_BACKEND:-none}" > "$tmp_summary" 2>/dev/null && [[ -s "$tmp_summary" ]]; then
                 mv -f "$tmp_summary" "$SUMMARY_FILE" 2>/dev/null || true
             else

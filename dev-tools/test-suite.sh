@@ -456,13 +456,36 @@ test_generate_summary_json_no_jq_fallback() {
         if compgen -G "${SUMMARY_FILE}.tmp.*" >/dev/null 2>&1; then
             exit 3
         fi
+
+        # Case C: Cold-start partial run (AUDIT_FULL_RAN=false, no summary.json) without jq and PACNEW_STATUS=WARN (PATCH-070)
+        rm -f -- "$SUMMARY_FILE"
+        AUDIT_FULL_RAN=false
+        ERRORS=0
+        WARNINGS=0
+        local PACNEW_CHECK_RAN=true PACNEW_STATUS="WARN"
+        local MIRROR_CHECK_RAN=false MIRROR_STATUS="unknown"
+        local err_c=""
+        err_c="$(PATH="$tmp/nojq_bin" generate_summary_json 2>&1)"
+        if [[ -n "$err_c" ]]; then
+            exit 5
+        fi
+        if ! jq -e '
+            .status == "REVIEW_WARNINGS" and
+            .errors == 0 and
+            .warnings >= 1
+        ' "$SUMMARY_FILE" >/dev/null 2>&1; then
+            exit 6
+        fi
+        if compgen -G "${SUMMARY_FILE}.tmp.*" >/dev/null 2>&1; then
+            exit 7
+        fi
         exit 0
     ) || sub_rc=$?
     rm -rf "$tmp"
     if (( sub_rc == 0 )); then
-        log_test_pass "Telemetry: no-jq fallback preservation, atomic write & zero stderr (PATCH-061/065)" "preserved partial-run file, atomically wrote fallback, and verified 0 stderr warnings"
+        log_test_pass "Telemetry: no-jq fallback preservation, cold-start partial WARN, atomic write & zero stderr (PATCH-061/065/070)" "preserved partial-run file, handled cold-start PACNEW WARN, atomically wrote fallback, and verified 0 stderr warnings"
     else
-        log_test_fail "Telemetry: no-jq fallback preservation, atomic write & zero stderr (PATCH-061/065)" "failed no-jq fallback or stderr cleanliness assertion (rc=$sub_rc)"
+        log_test_fail "Telemetry: no-jq fallback preservation, cold-start partial WARN, atomic write & zero stderr (PATCH-061/065/070)" "failed no-jq fallback or stderr cleanliness assertion (rc=$sub_rc)"
     fi
 }
 test_generate_summary_json_no_jq_fallback
