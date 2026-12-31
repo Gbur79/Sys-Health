@@ -8065,6 +8065,313 @@ test_gh_latest_release_tag_and_goose
 
 
 # ==============================================================================
+# PART 27: Self-Update Install Mode, Cache, Gating & --check-self-update (PATCH-075)
+# ==============================================================================
+test_patch075_detect_self_install_mode() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        mkdir -p "$tmp/bin" "$tmp/plain" "$tmp/ro" "$tmp/git-https" "$tmp/git-ssh" "$tmp/git-ssh-url" "$tmp/git-fork" "$tmp/git-noremote"
+
+        # Default mock pacman: owns nothing (rc 1)
+        cat << 'EOF' > "$tmp/bin/pacman"
+#!/usr/bin/env bash
+exit 1
+EOF
+        chmod +x "$tmp/bin/pacman"
+
+        # 1. standalone in writable tmp dir
+        cp "$SYS_HEALTH_BIN" "$tmp/plain/sys-health.sh"
+        local out=""
+        out="$(PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$tmp/plain/sys-health.sh")"
+        [[ "$out" == "standalone" ]] || exit 10
+
+        # 2. readonly when parent dir is chmod 0555
+        cp "$SYS_HEALTH_BIN" "$tmp/ro/sys-health.sh"
+        chmod 0555 "$tmp/ro"
+        out="$(PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$tmp/ro/sys-health.sh")"
+        chmod 0755 "$tmp/ro"
+        [[ "$out" == "readonly" ]] || exit 11
+
+        # 3. SYS_HEALTH_PACKAGED=1 -> pacman
+        out="$(SYS_HEALTH_PACKAGED=1 PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$tmp/plain/sys-health.sh")"
+        [[ "$out" == "pacman" ]] || exit 12
+
+        # 4. mock pacman -Qo rc 0 -> pacman
+        mkdir -p "$tmp/bin-pac"
+        cat << 'EOF' > "$tmp/bin-pac/pacman"
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-Qo" ]]; then
+    exit 0
+fi
+exit 1
+EOF
+        chmod +x "$tmp/bin-pac/pacman"
+        out="$(PATH="$tmp/bin-pac:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$tmp/plain/sys-health.sh")"
+        [[ "$out" == "pacman" ]] || exit 13
+
+        # 5. git repos: https, scp-ssh, ssh:// -> git; fork & no-remote -> git-foreign
+        if command -v git >/dev/null 2>&1; then
+            local d="" url=""
+            for pair in \
+                "$tmp/git-https|https://github.com/Gbur79/Sys-Health.git|git" \
+                "$tmp/git-ssh|git@github.com:Gbur79/Sys-Health.git|git" \
+                "$tmp/git-ssh-url|ssh://git@github.com/Gbur79/Sys-Health.git|git" \
+                "$tmp/git-fork|https://github.com/otheruser/Sys-Health.git|git-foreign" \
+                "$tmp/git-noremote||git-foreign"; do
+                IFS='|' read -r d url expected <<< "$pair"
+                git -C "$d" init -q
+                if [[ -n "$url" ]]; then
+                    git -C "$d" remote add origin "$url"
+                fi
+                cp "$SYS_HEALTH_BIN" "$d/sys-health.sh"
+                out="$(PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$d/sys-health.sh")"
+                [[ "$out" == "$expected" ]] || exit 14
+            done
+        fi
+        exit 0
+    ) || sub_rc=$?
+    chmod -R u+w -- "$tmp" 2>/dev/null || true
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.1: _detect_self_install_mode (PATCH-075)" "pacman, git (https/ssh), git-foreign (fork/no-origin), standalone, readonly verified"
+    else
+        log_test_fail "Fixture 27.1: _detect_self_install_mode (PATCH-075)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch075_detect_self_install_mode
+
+test_patch075_cache_ttl_and_corruption() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        export XDG_CACHE_HOME="$tmp/cache"
+        export XDG_STATE_HOME="$tmp/state"
+        export HOME="$tmp/home"
+        mkdir -p "$HOME" "$XDG_STATE_HOME"
+
+        # Functions are already sourced at top of test-suite.sh
+        local now=1800000000
+        local cdir="$XDG_CACHE_HOME/system-health"
+        local cfile="$cdir/self_update.cache"
+
+        # Atomic write & directory mode 0700
+        _write_self_update_cache "2.67" "$now" || exit 10
+        local perms=""
+        perms="$(stat -c %a -- "$cdir")"
+        [[ "$perms" == "700" ]] || exit 11
+
+        # Fresh tag (<24h)
+        local out=""
+        out="$(_read_self_update_cache $(( now + 86399 )))" || exit 12
+        [[ "$out" == "$now"$'\t'"2.67" ]] || exit 13
+
+        # Stale tag (>=24h)
+        if _read_self_update_cache $(( now + 86400 )) >/dev/null; then
+            exit 14
+        fi
+
+        # Fresh offline (<1h)
+        _write_self_update_cache "offline" "$now" || exit 15
+        out="$(_read_self_update_cache $(( now + 3599 )))" || exit 16
+        [[ "$out" == "$now"$'\t'"offline" ]] || exit 17
+
+        # Stale offline (>=1h)
+        if _read_self_update_cache $(( now + 3600 )) >/dev/null; then
+            exit 18
+        fi
+
+        # Future epoch rejected
+        _write_self_update_cache "2.67" $(( now + 60 )) || exit 19
+        if _read_self_update_cache "$now" >/dev/null; then
+            exit 20
+        fi
+
+        # Corrupted lines rejected without executing/sourcing
+        printf '%s\t2.67\r\n' "$now" > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 21; fi
+
+        printf '%s\tv2.67\n' "$now" > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 22; fi
+
+        printf 'abc\t2.67\n' > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 23; fi
+
+        printf '%s\t2.67\textra\n' "$now" > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 24; fi
+
+        printf '%s\t2.67\n$(touch %s/pwned)\n' "$now" "$tmp" > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 25; fi
+        [[ ! -e "$tmp/pwned" ]] || exit 26
+
+        printf '%s\toffline\r\n' "$now" > "$cfile"
+        if _read_self_update_cache "$now" >/dev/null; then exit 27; fi
+
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.2: self_update.cache TTL, 0700 perms & corruption rejection (PATCH-075)" "tag 86400s, offline 3600s, future epoch, CRLF, v-prefix, non-numeric, extra col rejected"
+    else
+        log_test_fail "Fixture 27.2: self_update.cache TTL, 0700 perms & corruption rejection (PATCH-075)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch075_cache_ttl_and_corruption
+
+test_patch075_no_network_and_banner() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        mkdir -p "$tmp/bin" "$tmp/home" "$tmp/state" "$tmp/cache" "$tmp/fakeroot"
+        local marker="$tmp/curl_called"
+
+        cat << EOF > "$tmp/bin/curl"
+#!/usr/bin/env bash
+touch "$marker"
+printf 'HTTP/2 302\r\nLocation: https://github.com/Gbur79/Sys-Health/releases/tag/v9.99\r\n\r\n'
+EOF
+        chmod +x "$tmp/bin/curl"
+
+        # Non-interactive CLI paths must NEVER call curl
+        PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --json >/dev/null 2>&1 || true
+        [[ ! -e "$marker" ]] || exit 10
+
+        PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --help >/dev/null 2>&1 || exit 11
+        [[ ! -e "$marker" ]] || exit 12
+
+        PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --version >/dev/null 2>&1 || exit 13
+        [[ ! -e "$marker" ]] || exit 14
+
+        # generate_summary_json and gating predicates must NEVER call curl
+        PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" timeout 15 bash -c '
+            p="$1"; root="$2"; shift 2
+            ACTION="test" source "$p"
+            SYS_HEALTH_ROOT="$root" generate_summary_json >/dev/null 2>&1 || true
+            SYS_HEALTH_ROOT="$root" _maybe_refresh_self_update_async
+            SYS_HEALTH_NO_UPDATE_CHECK=1 _maybe_refresh_self_update_async
+            _maybe_refresh_self_update_async </dev/null >/dev/null
+        ' _ "$SYS_HEALTH_BIN" "$tmp/fakeroot" </dev/null
+        [[ ! -e "$marker" ]] || exit 15
+
+        # Banner reads cache only, prints 3 lines, respects NO_COLOR
+        export PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache"
+        # Functions are already sourced at top of test-suite.sh
+        local now=""
+        now="$(date +%s)"
+        _write_self_update_cache "9.99" "$now" || exit 16
+
+        local banner_plain=""
+        banner_plain="$(NO_COLOR=1 SYS_HEALTH_PACKAGED=1 _show_self_update_banner)"
+        local line_cnt=0
+        line_cnt="$(printf '%s\n' "$banner_plain" | wc -l)"
+        [[ "$line_cnt" -eq 3 ]] || exit 17
+        [[ "$banner_plain" == *"Update available: v${VERSION} -> v9.99"* ]] || exit 18
+        [[ "$banner_plain" == *"https://github.com/Gbur79/Sys-Health/releases/tag/v9.99"* ]] || exit 19
+        [[ "$banner_plain" == *"How to update: Run: yay -Syu"* ]] || exit 20
+        [[ ! -e "$marker" ]] || exit 21
+
+        # Fresh offline cache also suppresses refresh
+        _write_self_update_cache "offline" "$now" || exit 22
+        local banner_off=""
+        banner_off="$(NO_COLOR=1 _show_self_update_banner)"
+        [[ -z "$banner_off" ]] || exit 23
+        [[ ! -e "$marker" ]] || exit 24
+
+        # Non-pacman mode points to README anchor
+        _write_self_update_cache "9.99" "$now" || exit 25
+        local banner_readme=""
+        banner_readme="$(NO_COLOR=1 _show_self_update_banner)"
+        [[ "$banner_readme" == *"https://github.com/Gbur79/Sys-Health#updating-sys-health"* ]] || exit 26
+
+        # Gating returns 1 for SYS_HEALTH_ROOT, SYS_HEALTH_NO_UPDATE_CHECK=1, no-tty
+        if SYS_HEALTH_ROOT="$tmp/fakeroot" _should_check_self_update; then exit 27; fi
+        if SYS_HEALTH_NO_UPDATE_CHECK=1 _should_check_self_update; then exit 28; fi
+        if _should_check_self_update </dev/null >/dev/null; then exit 29; fi
+
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.3: no-network guarantees, gating & 3-line NO_COLOR banner (PATCH-075)" "zero curl in --json/--help/--version/summary/SYS_HEALTH_ROOT/NO_UPDATE_CHECK/no-tty"
+    else
+        log_test_fail "Fixture 27.3: no-network guarantees, gating & 3-line NO_COLOR banner (PATCH-075)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch075_no_network_and_banner
+
+test_patch075_check_self_update_exit_codes() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        mkdir -p "$tmp/bin" "$tmp/home" "$tmp/state" "$tmp/cache"
+        local cur_ver=""
+        cur_ver="$(sed -n 's/^VERSION="\([^"]*\)"/\1/p' "$SYS_HEALTH_BIN" | head -n 1)"
+        [[ -n "$cur_ver" ]] || exit 10
+
+        # Case 1: up to date -> rc 0
+        cat << EOF > "$tmp/bin/curl"
+#!/usr/bin/env bash
+printf 'HTTP/2 302\r\nLocation: https://github.com/Gbur79/Sys-Health/releases/tag/v${cur_ver}\r\n\r\n'
+EOF
+        chmod +x "$tmp/bin/curl"
+        local out="" rc=0
+        out="$(PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --check-self-update)" || rc=$?
+        [[ "$rc" -eq 0 ]] || exit 11
+        [[ "$out" == *"install mode:"* ]] || exit 12
+
+        # Case 2: update available -> rc 100
+        cat << 'EOF' > "$tmp/bin/curl"
+#!/usr/bin/env bash
+printf 'HTTP/2 302\r\nLocation: https://github.com/Gbur79/Sys-Health/releases/tag/v9.99\r\n\r\n'
+EOF
+        chmod +x "$tmp/bin/curl"
+        rc=0
+        out="$(PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --check-self-update)" || rc=$?
+        [[ "$rc" -eq 100 ]] || exit 13
+        [[ "$out" == *"install mode:"* && "$out" == *"v9.99"* ]] || exit 14
+
+        # Case 3: offline / invalid response -> rc 75
+        cat << 'EOF' > "$tmp/bin/curl"
+#!/usr/bin/env bash
+exit 7
+EOF
+        chmod +x "$tmp/bin/curl"
+        rc=0
+        out="$(PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" "$SYS_HEALTH_BIN" --check-self-update)" || rc=$?
+        [[ "$rc" -eq 75 ]] || exit 15
+        [[ "$out" == *"install mode:"* ]] || exit 16
+        grep -q $'\toffline$' "$tmp/cache/system-health/self_update.cache" || exit 17
+
+        # --help documents exit codes
+        local help_out=""
+        help_out="$("$SYS_HEALTH_BIN" --help)"
+        [[ "$help_out" == *"--check-self-update"* && "$help_out" == *"100:"* && "$help_out" == *"75:"* ]] || exit 18
+
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.4: --check-self-update exit codes 0/100/75 (PATCH-075)" "up-to-date=0, update=100, offline=75, install mode printed, --help updated"
+    else
+        log_test_fail "Fixture 27.4: --check-self-update exit codes 0/100/75 (PATCH-075)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch075_check_self_update_exit_codes
+
+
+# ==============================================================================
 # SUMMARY & EXIT
 # ==============================================================================
 if (( QUIET == 0 )); then echo -e "\n----------------------------------------------------------------------"; fi

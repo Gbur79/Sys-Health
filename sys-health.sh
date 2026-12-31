@@ -9,6 +9,11 @@
 set -o pipefail
 
 VERSION="2.66"
+SYS_HEALTH_PACKAGED="${SYS_HEALTH_PACKAGED:-0}"
+SELF_UPDATE_REPO="Gbur79/Sys-Health"
+SELF_UPDATE_README_URL="https://github.com/Gbur79/Sys-Health#updating-sys-health"
+SELF_UPDATE_TTL_TAG=86400
+SELF_UPDATE_TTL_OFFLINE=3600
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/system-health"
 LOG_FILE="$STATE_DIR/system-health.log"
 SUMMARY_FILE="$STATE_DIR/summary.json"
@@ -152,6 +157,7 @@ Options:
   -o, --orphans          Run interactive orphan package triage & zero-residue purger
   --mirrors              Benchmark, rank, and refresh fastest regional mirrors
   -d, --deep-clean       Run deep clean (trash, browser caches, thumbnails) non-interactively, then run health audit
+  --check-self-update    Check for a newer sys-health release and exit
   -h, --help             Show this help message and exit
   -v, --version          Show version and exit
 
@@ -169,6 +175,11 @@ Exit codes (in --audit/--batch mode):
   0: ALL_CLEAR (no errors, warnings, or skipped root-required checks)
   1: ACTION_REQUIRED (one or more errors detected)
   2: REVIEW_WARNINGS / PARTIAL_AUDIT (warnings or skipped root-required checks, no errors)
+
+Exit codes (in --check-self-update mode):
+  0: up to date
+  100: update available
+  75: offline or invalid response
 EOF
 }
 
@@ -232,6 +243,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -d|--deep-clean)
             ACTION="deep-clean"
+            shift
+            ;;
+        --check-self-update)
+            ACTION="check-self-update"
             shift
             ;;
         -h|--help)
@@ -488,7 +503,7 @@ fi
 
 # Sudo credentials management (interactive prompts vs batch best-effort)
 HAVE_SUDO=0
-if [[ "$ACTION" != "sample" && "$ACTION" != "software" && "$ACTION" != "report" && "$ACTION" != "test" && "$ACTION" != "gaming" ]]; then
+if [[ "$ACTION" != "sample" && "$ACTION" != "software" && "$ACTION" != "report" && "$ACTION" != "test" && "$ACTION" != "gaming" && "$ACTION" != "check-self-update" ]]; then
     if sudo -n true </dev/null >/dev/null 2>&1; then
         HAVE_SUDO=1
     elif [[ "$ACTION" == "interactive" ]]; then
@@ -586,6 +601,8 @@ ui_title() {
             --width "$UI_CARD_WIDTH" \
             "Last run: ${PREVIOUS_RUN_SUMMARY#Summary: }"
     fi
+
+    _show_self_update_banner
 
     echo ""
     gum style \
@@ -12423,6 +12440,273 @@ _gh_latest_release_tag() {
     return 1
 }
 
+# [PATCH-075] Self-update install mode, cache, gating, and banner helpers.
+# Strictly read-only on the program file; network is only allowed in interactive
+# background refresh (after cache miss/expiry) or explicit --check-self-update.
+
+_detect_self_install_mode() {
+    local real_path=""
+    local real_dir=""
+    local origin=""
+    local norm=""
+    local owner_uid=""
+
+    real_path="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)" || real_path=""
+    if [[ -z "$real_path" ]]; then
+        printf 'readonly\n'
+        return 0
+    fi
+    real_dir="${real_path%/*}"
+    [[ -n "$real_dir" ]] || real_dir="/"
+
+    # (a) Packaged via pacman
+    if [[ "${SYS_HEALTH_PACKAGED:-0}" == "1" ]]; then
+        printf 'pacman\n'
+        return 0
+    fi
+    if command -v pacman >/dev/null 2>&1 && pacman -Qo "$real_path" >/dev/null 2>&1; then
+        printf 'pacman\n'
+        return 0
+    fi
+
+    # (b) Inside a git work tree
+    if command -v git >/dev/null 2>&1 && [[ "$(git -C "$real_dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" == "true" ]]; then
+        origin="$(git -C "$real_dir" remote get-url origin 2>/dev/null || true)"
+        norm="${origin,,}"
+        norm="${norm%/}"
+        norm="${norm%.git}"
+        norm="${norm#https://}"
+        norm="${norm#ssh://}"
+        norm="${norm#git@}"
+        if [[ "$norm" =~ ^([^/:]+):([0-9]+)/(.*)$ ]]; then
+            norm="${BASH_REMATCH[1]}/${BASH_REMATCH[3]}"
+        elif [[ "$norm" =~ ^([^/:]+):([^/].*)$ ]]; then
+            norm="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+        fi
+        if [[ "$norm" == "github.com/gbur79/sys-health" ]]; then
+            printf 'git\n'
+        else
+            printf 'git-foreign\n'
+        fi
+        return 0
+    fi
+
+    # (c) Writable standalone script owned by current EUID (D5)
+    if [[ -w "$real_path" && -w "$real_dir" ]]; then
+        owner_uid="$(stat -c %u -- "$real_path" 2>/dev/null || echo "")"
+        if [[ -n "$owner_uid" && "$owner_uid" == "$EUID" ]]; then
+            printf 'standalone\n'
+            return 0
+        fi
+    fi
+
+    # (d) Fallback
+    printf 'readonly\n'
+}
+
+_self_update_cache_dir() {
+    printf '%s/system-health\n' "${XDG_CACHE_HOME:-$HOME/.cache}"
+}
+
+_self_update_cache_file() {
+    printf '%s/self_update.cache\n' "$(_self_update_cache_dir)"
+}
+
+_read_self_update_cache() {
+    local now="${1:-}"
+    local cache_file=""
+    local epoch=""
+    local value=""
+    local extra=""
+    local extra_line=""
+    local ttl=0
+
+    cache_file="$(_self_update_cache_file)"
+    [[ -f "$cache_file" && ! -L "$cache_file" && -r "$cache_file" ]] || return 1
+
+    if [[ -z "$now" ]]; then
+        now="$(date +%s 2>/dev/null)" || return 1
+    fi
+    [[ "$now" =~ ^[0-9]+$ ]] && (( ${#now} <= 12 )) || return 1
+
+    {
+        IFS=$'\t' read -r epoch value extra || return 1
+        if IFS= read -r extra_line || [[ -n "$extra_line" ]]; then
+            return 1
+        fi
+    } < "$cache_file"
+
+    [[ -z "$extra" ]] || return 1
+    [[ "$epoch" =~ ^[0-9]+$ ]] && (( ${#epoch} <= 12 )) || return 1
+
+    if [[ "$value" == "offline" ]]; then
+        ttl="${SELF_UPDATE_TTL_OFFLINE:-3600}"
+    elif _is_release_version "$value"; then
+        ttl="${SELF_UPDATE_TTL_TAG:-86400}"
+    else
+        return 1
+    fi
+
+    # Reject future timestamps (clock skew or tampering)
+    (( 10#$epoch <= 10#$now )) || return 1
+    # Check TTL expiration
+    (( 10#$now - 10#$epoch < ttl )) || return 1
+
+    printf '%s\t%s\n' "$epoch" "$value"
+    return 0
+}
+
+_write_self_update_cache() {
+    local value="${1:-}"
+    local epoch="${2:-}"
+    local cache_dir=""
+    local cache_file=""
+    local tmp_file=""
+
+    # Never write root-owned cache entries into a sudo caller's XDG cache directory
+    (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" ]] && return 1
+
+    if [[ "$value" != "offline" ]] && ! _is_release_version "$value"; then
+        return 1
+    fi
+
+    if [[ -z "$epoch" ]]; then
+        epoch="$(date +%s 2>/dev/null)" || return 1
+    fi
+    [[ "$epoch" =~ ^[0-9]+$ ]] && (( ${#epoch} <= 12 )) || return 1
+
+    cache_dir="$(_self_update_cache_dir)"
+    cache_file="$(_self_update_cache_file)"
+
+    mkdir -p -- "$cache_dir" 2>/dev/null || return 1
+    chmod 0700 -- "$cache_dir" 2>/dev/null || return 1
+
+    tmp_file="$(mktemp "${cache_dir}/.self_update.tmp.XXXXXX" 2>/dev/null)" || return 1
+    if ! printf '%s\t%s\n' "$epoch" "$value" > "$tmp_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
+    chmod 0600 -- "$tmp_file" 2>/dev/null || true
+    if ! mv -f -- "$tmp_file" "$cache_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
+    return 0
+}
+
+_refresh_self_update_cache() {
+    local tag=""
+    if tag="$(_gh_latest_release_tag "${SELF_UPDATE_REPO:-Gbur79/Sys-Health}")" && _is_release_version "$tag"; then
+        _write_self_update_cache "$tag" || true
+        printf '%s\n' "$tag"
+        return 0
+    fi
+    _write_self_update_cache "offline" || true
+    return 1
+}
+
+_should_check_self_update() {
+    [[ -t 0 && -t 1 ]] || return 1
+    [[ "${SYS_HEALTH_NO_UPDATE_CHECK:-0}" == "1" ]] && return 1
+    [[ -n "${SYS_HEALTH_ROOT:-}" ]] && return 1
+    (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" ]] && return 1
+    _is_release_version "${VERSION:-}" || return 1
+    return 0
+}
+
+_self_update_banner_hint() {
+    local mode="${1:-readonly}"
+    case "$mode" in
+        pacman)
+            printf 'Run: yay -Syu\n'
+            ;;
+        *)
+            printf '%s\n' "${SELF_UPDATE_README_URL:-https://github.com/Gbur79/Sys-Health#updating-sys-health}"
+            ;;
+    esac
+}
+
+_show_self_update_banner() {
+    local entry=""
+    local latest=""
+    local mode=""
+    local hint=""
+    local line1=""
+    local line2=""
+    local line3=""
+
+    [[ "${SYS_HEALTH_NO_UPDATE_CHECK:-0}" == "1" ]] && return 0
+    [[ -n "${SYS_HEALTH_ROOT:-}" ]] && return 0
+    (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" ]] && return 0
+    _is_release_version "${VERSION:-}" || return 0
+
+    entry="$(_read_self_update_cache)" || return 0
+    IFS=$'\t' read -r _ latest <<< "$entry"
+    [[ "$latest" != "offline" ]] || return 0
+    _version_gt "$latest" "$VERSION" || return 0
+
+    mode="$(_detect_self_install_mode)"
+    hint="$(_self_update_banner_hint "$mode")"
+    line1="Update available: v${VERSION} -> v${latest}"
+    line2="What's new: https://github.com/Gbur79/Sys-Health/releases/tag/v${latest}"
+    line3="How to update: ${hint}"
+
+    if [[ -t 1 && -z "${NO_COLOR:-}" ]] && command -v gum >/dev/null 2>&1; then
+        gum style --foreground 214 --border rounded --padding "0 1" "$line1" "$line2" "$line3"
+    else
+        printf '%s\n%s\n%s\n' "$line1" "$line2" "$line3"
+    fi
+}
+
+_maybe_refresh_self_update_async() {
+    local cache_dir=""
+    local lock_file=""
+
+    _should_check_self_update || return 0
+    _read_self_update_cache >/dev/null 2>&1 && return 0
+
+    cache_dir="$(_self_update_cache_dir)"
+    mkdir -p -- "$cache_dir" 2>/dev/null || return 0
+    chmod 0700 -- "$cache_dir" 2>/dev/null || return 0
+    lock_file="$cache_dir/.self_update.lock"
+    [[ ! -L "$lock_file" ]] || return 0
+
+    (
+        exec </dev/null >/dev/null 2>&1
+        exec 9>"$lock_file" || exit 0
+        flock -n 9 || exit 0
+        _refresh_self_update_cache
+    ) &
+    disown 2>/dev/null || true
+}
+
+_run_check_self_update() {
+    local mode=""
+    local latest=""
+    local hint=""
+
+    mode="$(_detect_self_install_mode)"
+    if ! _is_release_version "${VERSION:-}"; then
+        printf 'Self-update check failed: invalid local version (%s). Install mode: %s\n' "${VERSION:-unknown}" "$mode"
+        return 75
+    fi
+
+    if latest="$(_refresh_self_update_cache)" && _is_release_version "$latest"; then
+        if _version_gt "$latest" "$VERSION"; then
+            hint="$(_self_update_banner_hint "$mode")"
+            printf 'Update available: v%s -> v%s (install mode: %s)\n' "$VERSION" "$latest" "$mode"
+            printf "What's new: https://github.com/Gbur79/Sys-Health/releases/tag/v%s\n" "$latest"
+            printf 'How to update: %s\n' "$hint"
+            return 100
+        fi
+        printf 'sys-health is up to date (v%s, latest v%s, install mode: %s)\n' "$VERSION" "$latest" "$mode"
+        return 0
+    fi
+
+    printf 'Unable to check for updates (offline or invalid response). Current: v%s, install mode: %s\n' "$VERSION" "$mode"
+    return 75
+}
+
 # [SRE-AUDIT: CERTIFIED | Argon v2.62 | PATCH-058 | Fixtures: test-suite.sh Part 1, Part 8, Part 12]
 _probe_standalone_software_updates() {
     STANDALONE_CHECK_RAN=true
@@ -15078,9 +15362,16 @@ if [[ "$ACTION" == "audit" ]]; then
     fi
 fi
 
+if [[ "$ACTION" == "check-self-update" ]]; then
+    _run_check_self_update
+    exit $?
+fi
+
 # ------------------------------------------------------------------------------
 # Main menu
 # ------------------------------------------------------------------------------
+
+_maybe_refresh_self_update_async
 
 while true; do
     ui_title
