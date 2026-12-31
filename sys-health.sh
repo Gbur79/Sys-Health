@@ -12389,6 +12389,40 @@ check_partial_upgrade_risk() {
     return 2
 }
 
+_is_release_version() {
+    local v="${1:-}"
+    [[ "$v" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+}
+
+_version_gt() {
+    _is_release_version "${1:-}" && _is_release_version "${2:-}" || return 1
+    local -a a b
+    local i
+    IFS=. read -ra a <<< "$1"
+    IFS=. read -ra b <<< "$2"
+    for i in 0 1 2; do
+        (( 10#${a[i]:-0} > 10#${b[i]:-0} )) && return 0
+        (( 10#${a[i]:-0} < 10#${b[i]:-0} )) && return 1
+    done
+    return 1
+}
+
+_gh_latest_release_tag() {
+    local repo="${1:-}"
+    local tag=""
+    [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || return 1
+    tag="$(
+        timeout 4 curl -fsI --connect-timeout 2 --max-time 3 "https://github.com/${repo}/releases/latest" 2>/dev/null |
+        awk -F'/releases/tag/v?' '/^[Ll]ocation:.*\/releases\/tag\// {print $2; exit}' |
+        tr -d '\r\n'
+    )" || true
+    if _is_release_version "$tag"; then
+        printf '%s\n' "$tag"
+        return 0
+    fi
+    return 1
+}
+
 # [SRE-AUDIT: CERTIFIED | Argon v2.62 | PATCH-058 | Fixtures: test-suite.sh Part 1, Part 8, Part 12]
 _probe_standalone_software_updates() {
     STANDALONE_CHECK_RAN=true
@@ -12476,17 +12510,10 @@ _probe_standalone_software_updates() {
         elif [[ "$g_owner" == "foreign" ]]; then
             STANDALONE_GOOSE_STAT="PASS ✔ (v${STANDALONE_GOOSE_CUR} - foreign manager)"
         else
-            local goose_tag
-            # Strip both \r and \n (RFC 9110 HTTP CRLF fix verified by o3-mini & Gemini Pro)
-            goose_tag="$(
-                timeout 5 curl -fsIL --connect-timeout 2 --max-time 4 https://github.com/aaif-goose/goose/releases/latest 2>/dev/null |
-                awk -F'/tag/v?' '/[Ll]ocation:.*\/tag\// {print $2}' |
-                tr -d '\r\n'
-            )" || true
-
-            if [[ "$goose_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            local goose_tag=""
+            if goose_tag="$(_gh_latest_release_tag "aaif-goose/goose")"; then
                 STANDALONE_GOOSE_LATEST="$goose_tag"
-                if [[ "$STANDALONE_GOOSE_CUR" != "unknown" && "$STANDALONE_GOOSE_CUR" != "$STANDALONE_GOOSE_LATEST" ]]; then
+                if _is_release_version "$STANDALONE_GOOSE_CUR" && _version_gt "$STANDALONE_GOOSE_LATEST" "$STANDALONE_GOOSE_CUR"; then
                     STANDALONE_GOOSE_STAT="UPDATE ⚠ (v${STANDALONE_GOOSE_CUR} -> v${STANDALONE_GOOSE_LATEST} available)"
                     STANDALONE_GOOSE_UP_NEEDED=true
                 else

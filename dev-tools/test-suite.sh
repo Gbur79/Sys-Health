@@ -7947,6 +7947,124 @@ test_pacnew_partial_run_and_preview
 
 
 # ==============================================================================
+# PART 26: RELEASE VERSION HELPERS & GOOSE COMPARISON (PATCH-073)
+# ==============================================================================
+log_part "\n${CLR_BOLD}--- Part 26: Release Version Helpers & Goose Comparison (PATCH-073) ---${CLR_RESET}"
+
+# Fixture 26.1: _is_release_version strict allowlist
+test_is_release_version() {
+    local ok=true v
+    for v in "2.66" "2.66.0" "1.0.0" "0.9.0" "10.20.30"; do
+        if ! _is_release_version "$v"; then
+            ok=false
+        fi
+    done
+    for v in "v2.67" $'2.67\r' $'2.67\n' "latest" "2.67-rc1" "" "1" "1.2.3.4"; do
+        if _is_release_version "$v"; then
+            ok=false
+        fi
+    done
+    if $ok; then
+        log_test_pass "Fixture 26.1: _is_release_version strict allowlist (PATCH-073)" "accepts X.Y(.Z); rejects v-prefix, CRLF, latest, prerelease, empty"
+    else
+        log_test_fail "Fixture 26.1: _is_release_version strict allowlist (PATCH-073)" "allowlist check failed"
+    fi
+}
+test_is_release_version
+
+# Fixture 26.2: _version_gt pure-bash numeric comparison
+test_version_gt() {
+    local ok=true
+    _version_gt "2.66" "2.65"     || ok=false
+    _version_gt "2.65" "2.66"     && ok=false
+    _version_gt "2.66.1" "2.66"   || ok=false
+    _version_gt "2.10" "2.9"      || ok=false
+    _version_gt "2.66" "2.66.0"   && ok=false
+    _version_gt "2.66.0" "2.66"   && ok=false
+    _version_gt "1.08" "1.07"     || ok=false
+    _version_gt "2.66-rc1" "2.65" && ok=false
+    _version_gt "2.66" "unknown"  && ok=false
+    _version_gt "" "1.0"          && ok=false
+    if $ok; then
+        log_test_pass "Fixture 26.2: _version_gt pure-bash ordering (PATCH-073)" "verified >/</==, multi-digit, X.Y == X.Y.0, base-10 safety, fail-closed"
+    else
+        log_test_fail "Fixture 26.2: _version_gt pure-bash ordering (PATCH-073)" "version comparison failed"
+    fi
+}
+test_version_gt
+
+# Fixture 26.3: _gh_latest_release_tag & goose update check (no -L, newer installed -> no alert)
+test_gh_latest_release_tag_and_goose() {
+    local sub_rc=0
+    local tmp=""
+    tmp="$(mktemp -d)"
+    (
+        mkdir -p "$tmp/bin"
+        export PATH="$tmp/bin:$PATH"
+        export _TEST_EUID=1000
+        check_binary_ownership() { echo "standalone"; }
+
+        # Mock curl: reject -L flag to prove single 302 HEAD request
+        cat << 'EOF' > "$tmp/bin/curl"
+#!/usr/bin/env bash
+for arg in "$@"; do
+    case "$arg" in
+        -L|-fsIL|--location) exit 99 ;;
+    esac
+done
+printf 'HTTP/2 302\r\nLocation: https://github.com/aaif-goose/goose/releases/tag/v1.0.0\r\n\r\n'
+EOF
+        chmod +x "$tmp/bin/curl"
+
+        local tag=""
+        tag="$(_gh_latest_release_tag "aaif-goose/goose")" || exit 10
+        [[ "$tag" == "1.0.0" ]] || exit 11
+
+        # Case A: installed 1.1.0 > latest 1.0.0 -> NO alert
+        cat << 'EOF' > "$tmp/bin/goose"
+#!/usr/bin/env bash
+echo "1.1.0"
+EOF
+        chmod +x "$tmp/bin/goose"
+        _probe_standalone_software_updates
+        [[ "$STANDALONE_GOOSE_LATEST" == "1.0.0" ]] || exit 12
+        [[ "$STANDALONE_GOOSE_UP_NEEDED" == "false" ]] || exit 13
+
+        # Case B: installed 0.9.0 < latest 1.0.0 -> alert
+        cat << 'EOF' > "$tmp/bin/goose"
+#!/usr/bin/env bash
+echo "0.9.0"
+EOF
+        chmod +x "$tmp/bin/goose"
+        _probe_standalone_software_updates
+        [[ "$STANDALONE_GOOSE_LATEST" == "1.0.0" ]] || exit 14
+        [[ "$STANDALONE_GOOSE_UP_NEEDED" == "true" ]] || exit 15
+
+        # Case C: invalid/prerelease tag rejected (rc 1, empty stdout)
+        cat << 'EOF' > "$tmp/bin/curl"
+#!/usr/bin/env bash
+printf 'HTTP/2 302\r\nLocation: https://github.com/aaif-goose/goose/releases/tag/v1.0.0-rc1\r\n\r\n'
+EOF
+        chmod +x "$tmp/bin/curl"
+        local bad_tag=""
+        if bad_tag="$(_gh_latest_release_tag "aaif-goose/goose")"; then
+            exit 16
+        fi
+        [[ -z "$bad_tag" ]] || exit 17
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 26.3: _gh_latest_release_tag & goose version comparison (PATCH-073)" "no -L, CRLF stripped, prerelease rejected, 1.1.0>1.0.0 no alert, 0.9.0<1.0.0 alert"
+    else
+        log_test_fail "Fixture 26.3: _gh_latest_release_tag & goose version comparison (PATCH-073)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_gh_latest_release_tag_and_goose
+
+
+# ==============================================================================
 # SUMMARY & EXIT
 # ==============================================================================
 if (( QUIET == 0 )); then echo -e "\n----------------------------------------------------------------------"; fi
