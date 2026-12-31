@@ -209,11 +209,36 @@ sudo pacman -S pacman-contrib arch-audit bind lm_sensors smartmontools
 * `arch-audit` (provides official Arch CVE security auditing)
 * `lm_sensors`, `smartmontools` (for hardware temperatures and disk SMART health)
 
+### Install
+Download the latest release binary and its checksum file (avoid `curl | bash`), verify the SHA-256 checksum, and install into `~/.local/bin` (which keeps the binary user-writable for future self-updates without `sudo`):
+```bash
+(
+  set -euo pipefail
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf -- "$tmpdir"' EXIT
+  cd "$tmpdir"
+  curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/Gbur79/Sys-Health/releases/latest/download/sys-health.sh
+  curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/Gbur79/Sys-Health/releases/latest/download/SHA256SUMS
+  sha256sum -c SHA256SUMS
+  install -Dm755 sys-health.sh ~/.local/bin/sys-health
+)
+```
+
+Make sure `~/.local/bin` is on your `PATH`, then run:
+```bash
+sys-health
+```
+
+### Updating sys-health
+* **AUR / pacman:** Update with your package manager (for example, `yay -Syu`).
+* **Git clone:** Run `git pull --ff-only` inside your cloned repository.
+* **Standalone (`~/.local/bin/sys-health`):** Re-run the download, `sha256sum -c SHA256SUMS`, and `install -Dm755` steps from [Install](#install).
+
 ### Quick Start
 Clone the repository and run:
 ```bash
-git clone https://github.com/YOUR_USERNAME/sys-health.git
-cd sys-health
+git clone https://github.com/Gbur79/Sys-Health.git
+cd Sys-Health
 chmod +x sys-health.sh
 
 # Run interactive TUI:

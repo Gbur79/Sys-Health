@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  release:
+    name: Verify, Attest & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches VERSION in sys-health.sh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == v* ]] || { echo "::error::Tag '$TAG' does not start with 'v'" >&2; exit 1; }
+          tag_ver="${TAG#v}"
+          [[ -n "$tag_ver" ]] || { echo "::error::Tag '$TAG' has empty version suffix" >&2; exit 1; }
+          raw_line="$(grep -m1 '^VERSION=' sys-health.sh || true)"
+          if [[ -z "$raw_line" ]]; then
+            echo "::error::VERSION= line not found in sys-health.sh" >&2
+            exit 1
+          fi
+          script_ver="${raw_line#VERSION=}"
+          script_ver="${script_ver#\"}"
+          script_ver="${script_ver%\"}"
+          script_ver="${script_ver#\'}"
+          script_ver="${script_ver%\'}"
+          if [[ "$script_ver" != "$tag_ver" ]]; then
+            echo "::error::Version mismatch: sys-health.sh has VERSION=${script_ver}, tag is ${TAG} (expected ${tag_ver})" >&2
+            exit 1
+          fi
+          echo "Version check passed: ${script_ver} == ${tag_ver}"
+
+      - name: Check Bash syntax
+        run: bash -n sys-health.sh
+
+      - name: Run ShellCheck
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qy
+            sudo apt-get install -qy shellcheck
+          fi
+          shellcheck -x -s bash -f gcc -S error -e SC1090,SC1091,SC1105,SC2168,SC2316 sys-health.sh
+          shellcheck -x -s bash -f gcc -i SC2154,SC2155 -e SC1090,SC1091,SC1105,SC2034,SC2168,SC2316 sys-health.sh
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          sha256sum sys-health.sh > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 1
+          grep -Eq '^[0-9a-f]{64}  sys-health\.sh$' SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance for sys-health.sh
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: sys-health.sh
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" sys-health.sh SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

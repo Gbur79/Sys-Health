@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Aligned the cold-start no-`jq` fallback (`AUDIT_FULL_RAN != "true" && ! -s "$SUMMARY_FILE"`) with `PACNEW_STATUS="WARN"` / `MIRROR_STATUS="WARN"` when `WARNINGS == 0`, preserving existing `summary.json` protection (`PATCH-061`), atomic `.tmp.$$` writes, and zero `stderr`.
 - **Hermetic Regression Tests (`dev-tools/test-suite.sh`)**:
   - Added Fixture `25.4` (`PATCH-069`) and extended Test `1.12` (`test_generate_summary_json_no_jq_fallback`) with Case C for cold-start partial-run `WARN` without `jq` (`169/169` tests passing).
+- **Automated Release Workflow & Standalone Install Docs (`.github/workflows/release.yml`, `README.md`, `PATCH-074`)**:
+  - Added tag-triggered (`v*`) GitHub Actions release workflow with SHA-pinned actions (`actions/checkout`, `actions/attest-build-provenance`), minimal job-scoped permissions (`contents: write`, `id-token: write`, `attestations: write`), `VERSION=` vs. tag verification without `source`, `bash -n`, `shellcheck`, single-line `SHA256SUMS` generation and self-check (`<64 hex>  sys-health.sh`), build provenance attestation, and `gh release create --verify-tag --generate-notes`.
+  - Documented verified standalone installation into `~/.local/bin/sys-health` (without `curl | bash`, using a fail-closed subshell and `mktemp -d`) and update paths (AUR/`yay -Syu`, `git pull --ff-only`, and standalone manual reinstall) in `README.md`.
 
 ---
 
@@ -397,7 +400,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implemented full support for AMD Radeon (RADV/AMDVLK), Intel Arc/Xe (ANV), open-source NVIDIA (NVK/Nouveau), and proprietary NVIDIA.
   - Correctly validates 32-bit stacks on hybrid laptops (Intel/AMD iGPU + NVIDIA dGPU) and identifies exact missing packages (`lib32-vulkan-radeon`, `lib32-vulkan-intel`, `lib32-nvidia-utils`, `lib32-vulkan-nouveau`).
 - **Physical Testbed Preservation & Universal VRAM Telemetry**:
-  - Preserved Karol's physical Maxwell GTX 970 hardware segment quirk (3.5 GB fast allocation threshold) with zero regressions.
+  - Preserved the physical Maxwell GTX 970 hardware segment quirk (3.5 GB fast allocation threshold) with zero regressions.
   - Added universal GPU VRAM telemetry for modern NVIDIA GPUs via `nvidia-smi` and AMD Radeon GPUs via DRM sysfs (`mem_info_vram_used`).
 - **Hermetic Mock-Root Support (`SYS_HEALTH_ROOT`)**:
   - Abstracted all filesystem checks (`/proc/sys/vm/max_map_count`, `/proc/sys/kernel/split_lock_mitigate`, `/etc/pacman.conf`, `/usr/lib32/`, `/usr/share/vulkan/icd.d/`) to respect `${SYS_HEALTH_ROOT:-}`.
@@ -555,7 +558,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed & Hardened (EOS-SRE Architectural Audit - Multi-Distro & Third-Party Apps / PATCH-027)
 - **Local Rig Bias Quarantine & Schema Cleanliness (`run_software_updates`)**:
-  - Completely excised Karol's private local tool (`agy`) from core software update routines, interactive TUI menus, and `--software --json` telemetry output. Enforces 100% universalism and clean public telemetry contracts.
+  - Completely excised a private local tool (`agy`) from core software update routines, interactive TUI menus, and `--software --json` telemetry output. Enforces 100% universalism and clean public telemetry contracts.
 - **Multi-Distro Binary Ownership Protection (`check_binary_ownership`)**:
   - Expanded package classifier to dynamically distinguish Cargo-managed binaries (`~/.cargo/bin`), Nix profiles (`.nix-profile`, `/nix/store`), and Homebrew environments (`/home/linuxbrew`).
   - Protects multi-boot / multi-distro workstations (e.g. `@Beiruty` setup) sharing `/home` from accidental binary overwrites or glibc ABI mismatch by preventing standalone self-updaters (`uv self update`, `goose update`) from running against externally managed binaries.
