@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.66] - 2026-12-31
+
+### Added & Hardened (`.pacnew` Partial-Run Telemetry, `jq_syntax` Gate & Partial-Run Hygiene / PATCH-069 & PATCH-070)
+- **`.pacnew` Partial-Run Telemetry & Sanitized Preview (`_reset_partial_run_telemetry_state`, `_format_pacnew_preview`, `generate_summary_json`, MOD-03/MOD-07/MOD-08, `PATCH-069`)**:
+  - Added `PACNEW_*` partial-run trackers and sequential `jq` reconciliation (`mirror_partial_ran` -> `pacnew_partial_ran` with `elif $p_status == "PASS"`), handling cold-start partial runs without double-counting `WARNINGS` or leaking unrelated advisories.
+  - Added sanitized `_format_pacnew_preview()` stripping control characters (`LC_ALL=C tr -d '\000-\010\013-\037\177'`), capping JSON preview (`max_items <= 3`, `<= 180` chars) and CLI output (`10` paths + `... (+N more)`).
+  - Hardened `warn_list_json` under `set -o pipefail` (`{ grep ... || true; }`) to avoid malformed `[]\n[]` output on empty logs, and added fail-fast `Step 1b (jq_syntax)` to `dev-tools/verify-bash.sh`.
+- **Partial-Run Hygiene in `generate_summary_json()` (`sys-health.sh`, MOD-08, `PATCH-070`)**:
+  - Guarded `warn_list_json` construction with `! $keep_audit_counts` (matching `remediations_json`) to skip the dead 6-process `$LOG_FILE` scan on partial runs.
+  - Aligned the cold-start no-`jq` fallback (`AUDIT_FULL_RAN != "true" && ! -s "$SUMMARY_FILE"`) with `PACNEW_STATUS="WARN"` / `MIRROR_STATUS="WARN"` when `WARNINGS == 0`, preserving existing `summary.json` protection (`PATCH-061`), atomic `.tmp.$$` writes, and zero `stderr`.
+- **Hermetic Regression Tests (`dev-tools/test-suite.sh`)**:
+  - Added Fixture `25.4` (`PATCH-069`) and extended Test `1.12` (`test_generate_summary_json_no_jq_fallback`) with Case C for cold-start partial-run `WARN` without `jq` (`169/169` tests passing).
+
+---
+
 ## [2.65] - 2026-12-19
 
 ### Added & Hardened (SDDM Wayland-Only Audit, `xorg-server` Major ABI Preflight & `Xorg.0.log` Diagnostics / PATCH-068)
