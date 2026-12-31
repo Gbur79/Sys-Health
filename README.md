@@ -230,9 +230,11 @@ sys-health
 ```
 
 ### Updating sys-health
-* **AUR / pacman:** Update with your package manager (for example, `yay -Syu`).
-* **Git clone:** Run `git pull --ff-only` inside your cloned repository.
-* **Standalone (`~/.local/bin/sys-health`):** Re-run the download, `sha256sum -c SHA256SUMS`, and `install -Dm755` steps from [Install](#install).
+* **Interactive menu:** Choose **`8. Check for / Install sys-health updates`** (highlighted when a newer release is cached).
+* **CLI:** Run `sys-health --self-update` (add `--yes` for non-interactive confirmation; requires a non-root user). Check only with `sys-health --check-self-update`.
+* **AUR / pacman:** Update with your package manager (for example, `yay -Syu`). `--self-update` prints instructions without modifying packaged files.
+* **Git clone:** Requires a clean working tree on `main` and an encrypted `origin` (`https://`, `ssh://git@`, or `git@github.com:`). Fetches tags and fast-forwards to the release tag (`--ff-only`), rolling back if syntax verification fails.
+* **Standalone (`~/.local/bin/sys-health`):** Downloads the release script and `SHA256SUMS` over HTTPS (TLS 1.2+, 5 MiB limit, no `sha256sum -c`), verifies SHA-256, `bash -n`, and `VERSION=`, backs up to `.bak`, and replaces the script atomically via rename in the same directory.
 
 ### Quick Start
 Clone the repository and run:
@@ -275,6 +277,8 @@ All non-interactive flags output plain text or structured JSON, perfect for scri
 | `sys-health --sample 3 --json` | Dynamic performance flight recorder in pure JSON for AI assistants. |
 | `sys-health --json` (or `-j`) | Output latest summary telemetry JSON to stdout. |
 | `sys-health --snapshot` (or `-s`)| Output complete software and driver state snapshot. |
+| `sys-health --check-self-update` | Check for a newer `sys-health` release and exit (`0` up to date, `100` update available, `75` offline/invalid). |
+| `sys-health --self-update [--yes]` | Verify and install a newer `sys-health` release in place (`git`/`standalone`; exits `0` or `1`). |
 | `sys-health --report` (or `-r`) | Output full plain-text audit report log. |
 | `sys-health --maintenance` (or `-m`)| Run safe maintenance non-interactively, then execute health audit. |
 | `sys-health --orphans` (or `-o`)| Run interactive 3-tier orphan package triage & zero-residue purger. |

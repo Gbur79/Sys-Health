@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Automated Release Workflow & Standalone Install Docs (`.github/workflows/release.yml`, `README.md`, `PATCH-074`)**:
   - Added tag-triggered (`v*`) GitHub Actions release workflow with SHA-pinned actions (`actions/checkout`, `actions/attest-build-provenance`), minimal job-scoped permissions (`contents: write`, `id-token: write`, `attestations: write`), `VERSION=` vs. tag verification without `source`, `bash -n`, `shellcheck`, single-line `SHA256SUMS` generation and self-check (`<64 hex>  sys-health.sh`), build provenance attestation, and `gh release create --verify-tag --generate-notes`.
   - Documented verified standalone installation into `~/.local/bin/sys-health` (without `curl | bash`, using a fail-closed subshell and `mktemp -d`) and update paths (AUR/`yay -Syu`, `git pull --ff-only`, and standalone manual reinstall) in `README.md`.
+- **Verified Self-Update Engine (`sys-health.sh`, `README.md`, `PATCH-076`)**:
+  - Locked `SELF_UPDATE_REPO` and derived release URLs as `readonly` constants (single source of truth, zero stray literals) and hardened `_detect_self_install_mode()` to require encrypted transports (`https://`, `ssh://git@`, `git@github.com:`) post-`insteadOf`.
+  - Added `run_self_update [--yes]`, `_self_update_confirm()`, `_self_update_git()` (clean `main`, `GIT_TERMINAL_PROMPT=0` tag fetch, `--ff-only`, `prev_head` rollback on post-merge failure), and `_self_update_standalone()` (subshell `EXIT` trap, `curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 5242880`, strict `awk` SHA-256 verification, `bash -n`, `grep -m1 VERSION=`, `cp -pf` `.bak`, atomic same-dir rename).
+  - Added `--self-update [--yes]` CLI flag (refusing non-root/non-TTY without `--yes` and rejecting stray `--yes`), interactive menu option `8. Check for / Install sys-health updates` (exiting `0` immediately after update), and updated banner hints and hermetic Fixtures `27.1`, `27.3`, `27.5`, `27.6`.
 
 ---
 

@@ -10,8 +10,11 @@ set -o pipefail
 
 VERSION="2.66"
 SYS_HEALTH_PACKAGED="${SYS_HEALTH_PACKAGED:-0}"
-SELF_UPDATE_REPO="Gbur79/Sys-Health"
-SELF_UPDATE_README_URL="https://github.com/Gbur79/Sys-Health#updating-sys-health"
+readonly SELF_UPDATE_REPO="Gbur79/Sys-Health"
+readonly SELF_UPDATE_README_URL="https://github.com/${SELF_UPDATE_REPO}#updating-sys-health"
+readonly SELF_UPDATE_RELEASES_URL="https://github.com/${SELF_UPDATE_REPO}/releases"
+readonly SELF_UPDATE_TAG_URL_PREFIX="${SELF_UPDATE_RELEASES_URL}/tag/v"
+readonly SELF_UPDATE_DOWNLOAD_URL_PREFIX="${SELF_UPDATE_RELEASES_URL}/download/v"
 SELF_UPDATE_TTL_TAG=86400
 SELF_UPDATE_TTL_OFFLINE=3600
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/system-health"
@@ -158,6 +161,7 @@ Options:
   --mirrors              Benchmark, rank, and refresh fastest regional mirrors
   -d, --deep-clean       Run deep clean (trash, browser caches, thumbnails) non-interactively, then run health audit
   --check-self-update    Check for a newer sys-health release and exit
+  --self-update [--yes]  Update sys-health in place (git/standalone) and exit
   -h, --help             Show this help message and exit
   -v, --version          Show version and exit
 
@@ -180,12 +184,17 @@ Exit codes (in --check-self-update mode):
   0: up to date
   100: update available
   75: offline or invalid response
+
+Exit codes (in --self-update mode):
+  0: updated, already up to date, cancelled, or manual update instructions printed
+  1: error or non-interactive refusal without --yes
 EOF
 }
 
 ACTION="${ACTION:-interactive}"
 SAMPLE_SECS=3
 OUTPUT_JSON=0
+SELF_UPDATE_YES=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -249,6 +258,14 @@ while [[ $# -gt 0 ]]; do
             ACTION="check-self-update"
             shift
             ;;
+        --self-update)
+            ACTION="self-update"
+            shift
+            ;;
+        --yes)
+            SELF_UPDATE_YES=1
+            shift
+            ;;
         -h|--help)
             show_usage
             exit 0
@@ -264,6 +281,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if (( SELF_UPDATE_YES )) && [[ "$ACTION" != "self-update" ]]; then
+    printf 'Error: --yes is only valid with --self-update.\n' >&2
+    exit 1
+fi
 
 # [SRE-AUDIT: CERTIFIED | Sol v2.55 | PATCH-015/PATCH-016 | Fixtures: test-suite.sh Part 19]
 _slice_state_snapshot() {
@@ -503,7 +525,7 @@ fi
 
 # Sudo credentials management (interactive prompts vs batch best-effort)
 HAVE_SUDO=0
-if [[ "$ACTION" != "sample" && "$ACTION" != "software" && "$ACTION" != "report" && "$ACTION" != "test" && "$ACTION" != "gaming" && "$ACTION" != "check-self-update" ]]; then
+if [[ "$ACTION" != "sample" && "$ACTION" != "software" && "$ACTION" != "report" && "$ACTION" != "test" && "$ACTION" != "gaming" && "$ACTION" != "check-self-update" && "$ACTION" != "self-update" ]]; then
     if sudo -n true </dev/null >/dev/null 2>&1; then
         HAVE_SUDO=1
     elif [[ "$ACTION" == "interactive" ]]; then
@@ -12475,15 +12497,29 @@ _detect_self_install_mode() {
         norm="${origin,,}"
         norm="${norm%/}"
         norm="${norm%.git}"
-        norm="${norm#https://}"
-        norm="${norm#ssh://}"
-        norm="${norm#git@}"
-        if [[ "$norm" =~ ^([^/:]+):([0-9]+)/(.*)$ ]]; then
-            norm="${BASH_REMATCH[1]}/${BASH_REMATCH[3]}"
-        elif [[ "$norm" =~ ^([^/:]+):([^/].*)$ ]]; then
-            norm="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+        local allowed_scheme=0
+        case "$norm" in
+            https://*)
+                norm="${norm#https://}"
+                allowed_scheme=1
+                ;;
+            ssh://git@*)
+                norm="${norm#ssh://git@}"
+                allowed_scheme=1
+                ;;
+            git@github.com:*)
+                norm="github.com/${norm#git@github.com:}"
+                allowed_scheme=1
+                ;;
+        esac
+        if (( allowed_scheme == 1 )); then
+            if [[ "$norm" =~ ^([^/:]+):([0-9]+)/(.*)$ ]]; then
+                norm="${BASH_REMATCH[1]}/${BASH_REMATCH[3]}"
+            fi
+        else
+            norm=""
         fi
-        if [[ "$norm" == "github.com/gbur79/sys-health" ]]; then
+        if [[ -n "$norm" && "$norm" == "github.com/${SELF_UPDATE_REPO,,}" ]]; then
             printf 'git\n'
         else
             printf 'git-foreign\n'
@@ -12596,7 +12632,7 @@ _write_self_update_cache() {
 
 _refresh_self_update_cache() {
     local tag=""
-    if tag="$(_gh_latest_release_tag "${SELF_UPDATE_REPO:-Gbur79/Sys-Health}")" && _is_release_version "$tag"; then
+    if tag="$(_gh_latest_release_tag "$SELF_UPDATE_REPO")" && _is_release_version "$tag"; then
         _write_self_update_cache "$tag" || true
         printf '%s\n' "$tag"
         return 0
@@ -12620,8 +12656,11 @@ _self_update_banner_hint() {
         pacman)
             printf 'Run: yay -Syu\n'
             ;;
+        git|standalone)
+            printf "choose 'Update sys-health' in the menu (or run: sys-health --self-update)\n"
+            ;;
         *)
-            printf '%s\n' "${SELF_UPDATE_README_URL:-https://github.com/Gbur79/Sys-Health#updating-sys-health}"
+            printf '%s\n' "$SELF_UPDATE_README_URL"
             ;;
     esac
 }
@@ -12648,7 +12687,7 @@ _show_self_update_banner() {
     mode="$(_detect_self_install_mode)"
     hint="$(_self_update_banner_hint "$mode")"
     line1="Update available: v${VERSION} -> v${latest}"
-    line2="What's new: https://github.com/Gbur79/Sys-Health/releases/tag/v${latest}"
+    line2="What's new: ${SELF_UPDATE_TAG_URL_PREFIX}${latest}"
     line3="How to update: ${hint}"
 
     if [[ -t 1 && -z "${NO_COLOR:-}" ]] && command -v gum >/dev/null 2>&1; then
@@ -12695,7 +12734,7 @@ _run_check_self_update() {
         if _version_gt "$latest" "$VERSION"; then
             hint="$(_self_update_banner_hint "$mode")"
             printf 'Update available: v%s -> v%s (install mode: %s)\n' "$VERSION" "$latest" "$mode"
-            printf "What's new: https://github.com/Gbur79/Sys-Health/releases/tag/v%s\n" "$latest"
+            printf "What's new: %s%s\n" "$SELF_UPDATE_TAG_URL_PREFIX" "$latest"
             printf 'How to update: %s\n' "$hint"
             return 100
         fi
@@ -12705,6 +12744,295 @@ _run_check_self_update() {
 
     printf 'Unable to check for updates (offline or invalid response). Current: v%s, install mode: %s\n' "$VERSION" "$mode"
     return 75
+}
+
+# [PATCH-076] Verified self-update engine (git ff-only & standalone SHA-256 atomic rename).
+SELF_UPDATE_APPLIED=0
+
+_self_update_confirm() {
+    local prompt="${1:-Proceed with self-update?}"
+    local ans=""
+    if command -v gum >/dev/null 2>&1; then
+        gum confirm --default=false "$prompt"
+        return $?
+    fi
+    read -r -p "${prompt} [y/N] " ans || return 1
+    [[ "$ans" =~ ^[Yy]$ ]]
+}
+
+_self_update_git() {
+    local repo="${1:-}"
+    local target="${2:-}"
+    local branch=""
+    local porcelain=""
+    local prev_head=""
+    local script_path=""
+    local new_ver=""
+
+    if [[ -z "$repo" || ! -d "$repo" ]]; then
+        printf 'Self-update failed: invalid git repository path.\n' >&2
+        return 1
+    fi
+    if ! _is_release_version "$target"; then
+        printf 'Self-update failed: invalid target version (%s).\n' "$target" >&2
+        return 1
+    fi
+
+    branch="$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null || true)"
+    if [[ "$branch" != "main" ]]; then
+        printf 'Refusing git self-update: current branch is "%s" (expected "main"). No changes made.\n' "${branch:-detached HEAD}" >&2
+        return 1
+    fi
+
+    porcelain="$(git -C "$repo" status --porcelain 2>/dev/null)" || {
+        printf 'Refusing git self-update: unable to inspect git status. No changes made.\n' >&2
+        return 1
+    }
+    if [[ -n "$porcelain" ]]; then
+        printf 'Refusing git self-update: working tree is not clean. No changes made.\n' >&2
+        return 1
+    fi
+
+    if ! GIT_TERMINAL_PROMPT=0 timeout 20 git -C "$repo" fetch --tags origin; then
+        printf 'Git fetch failed. No changes made.\n' >&2
+        return 1
+    fi
+
+    if git -C "$repo" merge-base --is-ancestor "refs/tags/v${target}" HEAD 2>/dev/null; then
+        printf 'Local main is already at or ahead of v%s. No changes made.\n' "$target" >&2
+        return 1
+    fi
+
+    prev_head="$(git -C "$repo" rev-parse HEAD 2>/dev/null)" || {
+        printf 'Refusing git self-update: unable to resolve HEAD. No changes made.\n' >&2
+        return 1
+    }
+
+    if ! git -C "$repo" merge --ff-only "refs/tags/v${target}"; then
+        printf 'Git fast-forward merge to refs/tags/v%s failed. No changes made.\n' "$target" >&2
+        return 1
+    fi
+
+    script_path="${repo}/sys-health.sh"
+    if [[ ! -f "$script_path" ]]; then
+        git -C "$repo" reset --hard "$prev_head" >/dev/null 2>&1 || true
+        printf 'Self-update failed: %s not found after merge; rolled back.\n' "$script_path" >&2
+        return 1
+    fi
+    if ! bash -n "$script_path"; then
+        git -C "$repo" reset --hard "$prev_head" >/dev/null 2>&1 || true
+        printf 'Syntax check failed on updated %s; rolled back.\n' "$script_path" >&2
+        return 1
+    fi
+
+    new_ver="$(grep -m1 -E '^VERSION=' -- "$script_path" 2>/dev/null | sed -E 's/^VERSION="?([^"]*)"?$/\1/' || true)"
+    printf 'Git working tree updated to v%s (script VERSION=%s).\n' "$target" "${new_ver:-unknown}"
+    return 0
+}
+
+_self_update_standalone() {
+    local real_path="${1:-}"
+    local target="${2:-}"
+    local real_dir=""
+
+    if [[ -z "$real_path" || ! -f "$real_path" ]]; then
+        printf 'Self-update failed: invalid target path.\n' >&2
+        return 1
+    fi
+    if ! _is_release_version "$target"; then
+        printf 'Self-update failed: invalid target version (%s).\n' "$target" >&2
+        return 1
+    fi
+    if [[ "$real_path" == */* ]]; then
+        real_dir="${real_path%/*}"
+        [[ -n "$real_dir" ]] || real_dir="/"
+    else
+        real_dir="."
+    fi
+    if [[ ! -w "$real_path" || ! -w "$real_dir" ]]; then
+        printf 'Self-update failed: target or directory is not writable (%s).\n' "$real_path" >&2
+        return 1
+    fi
+
+    (
+        local tmp=""
+        local new_file=""
+        local expected=""
+        local actual=""
+        local dl_ver=""
+        local base_url="${SELF_UPDATE_DOWNLOAD_URL_PREFIX}${target}"
+
+        tmp="$(mktemp -d)" || {
+            printf 'Self-update failed: could not create temporary directory.\n' >&2
+            exit 1
+        }
+        trap 'rm -rf -- "$tmp" ${new_file:+"$new_file"}' EXIT
+
+        if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --max-time 30 --max-filesize 5242880 \
+            -o "$tmp/sys-health.sh" -- "${base_url}/sys-health.sh"; then
+            printf 'Self-update failed: could not download sys-health.sh v%s.\n' "$target" >&2
+            exit 1
+        fi
+        if ! curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --max-time 30 --max-filesize 5242880 \
+            -o "$tmp/SHA256SUMS" -- "${base_url}/SHA256SUMS"; then
+            printf 'Self-update failed: could not download SHA256SUMS v%s.\n' "$target" >&2
+            exit 1
+        fi
+
+        expected="$(awk 'NF==2 && ($2=="sys-health.sh"||$2=="*sys-health.sh"){print $1; exit}' "$tmp/SHA256SUMS" 2>/dev/null || true)"
+        if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+            printf 'Self-update failed: missing or invalid SHA-256 entry for sys-health.sh.\n' >&2
+            exit 1
+        fi
+        actual="$(sha256sum -- "$tmp/sys-health.sh" 2>/dev/null)" || {
+            printf 'Self-update failed: could not compute SHA-256 of downloaded file.\n' >&2
+            exit 1
+        }
+        if [[ "${actual%% *}" != "$expected" ]]; then
+            printf 'Self-update failed: SHA-256 checksum mismatch.\n' >&2
+            exit 1
+        fi
+
+        if ! bash -n "$tmp/sys-health.sh"; then
+            printf 'Self-update failed: syntax check failed on downloaded script.\n' >&2
+            exit 1
+        fi
+
+        dl_ver="$(grep -m1 -E '^VERSION=' -- "$tmp/sys-health.sh" 2>/dev/null | sed -E 's/^VERSION="?([^"]*)"?$/\1/' || true)"
+        if [[ "$dl_ver" != "$target" ]]; then
+            printf 'Self-update failed: downloaded VERSION (%s) does not match target (%s).\n' "${dl_ver:-missing}" "$target" >&2
+            exit 1
+        fi
+
+        new_file="$(mktemp "${real_dir}/.sys-health.new.XXXXXX")" || {
+            printf 'Self-update failed: could not create staging file in %s.\n' "$real_dir" >&2
+            exit 1
+        }
+        if ! cat -- "$tmp/sys-health.sh" > "$new_file"; then
+            printf 'Self-update failed: could not write staging file.\n' >&2
+            exit 1
+        fi
+        if ! chmod --reference="$real_path" -- "$new_file"; then
+            printf 'Self-update failed: could not preserve file permissions.\n' >&2
+            exit 1
+        fi
+        if ! cp -pf -- "$real_path" "${real_path}.bak"; then
+            printf 'Self-update failed: could not create backup %s.bak.\n' "$real_path" >&2
+            exit 1
+        fi
+        if ! mv -f -- "$new_file" "$real_path"; then
+            printf 'Self-update failed: atomic rename failed.\n' >&2
+            exit 1
+        fi
+        new_file=""
+        exit 0
+    )
+}
+
+run_self_update() {
+    local assume_yes=0
+    local mode=""
+    local target=""
+    local real_path=""
+    local real_dir=""
+    local repo=""
+
+    SELF_UPDATE_APPLIED=0
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --yes)
+                assume_yes=1
+                shift
+                ;;
+            *)
+                printf 'Unknown self-update option: %s\n' "$1" >&2
+                return 1
+                ;;
+        esac
+    done
+
+    if (( EUID == 0 )); then
+        printf 'Refusing self-update as root. Run sys-health --self-update as your regular user.\n' >&2
+        return 1
+    fi
+
+    mode="$(_detect_self_install_mode)"
+    case "$mode" in
+        pacman)
+            printf 'sys-health is managed by pacman/AUR. Update with your package manager (e.g. yay -Syu).\n'
+            return 0
+            ;;
+        readonly)
+            printf 'Install path is read-only for the current user. See: %s\n' "$SELF_UPDATE_README_URL"
+            return 0
+            ;;
+        git-foreign)
+            printf 'Git origin is not %s or uses an unencrypted transport. Update manually with git.\n' "$SELF_UPDATE_REPO"
+            return 0
+            ;;
+        git|standalone)
+            ;;
+        *)
+            printf 'Unsupported install mode: %s\n' "$mode" >&2
+            return 1
+            ;;
+    esac
+
+    if ! _is_release_version "${VERSION:-}"; then
+        printf 'Self-update failed: invalid local version (%s).\n' "${VERSION:-unknown}" >&2
+        return 1
+    fi
+
+    if (( ! assume_yes )) && [[ ! -t 0 ]]; then
+        printf 'Refusing non-interactive self-update without --yes.\n' >&2
+        return 1
+    fi
+
+    if ! target="$(_refresh_self_update_cache)" || ! _is_release_version "$target"; then
+        printf 'Unable to check for updates (offline or invalid response).\n' >&2
+        return 1
+    fi
+
+    if ! _version_gt "$target" "$VERSION"; then
+        printf 'sys-health is already up to date (v%s, latest v%s).\n' "$VERSION" "$target"
+        return 0
+    fi
+
+    if (( ! assume_yes )); then
+        if ! _self_update_confirm "Update sys-health from v${VERSION} to v${target} (mode: ${mode})?"; then
+            printf 'Self-update cancelled.\n'
+            return 0
+        fi
+    fi
+
+    real_path="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)" || {
+        printf 'Self-update failed: cannot resolve script path.\n' >&2
+        return 1
+    }
+    if [[ "$real_path" == */* ]]; then
+        real_dir="${real_path%/*}"
+        [[ -n "$real_dir" ]] || real_dir="/"
+    else
+        real_dir="."
+    fi
+
+    case "$mode" in
+        git)
+            repo="$(git -C "$real_dir" rev-parse --show-toplevel 2>/dev/null)" || {
+                printf 'Self-update failed: cannot determine git repository root.\n' >&2
+                return 1
+            }
+            _self_update_git "$repo" "$target" || return 1
+            ;;
+        standalone)
+            _self_update_standalone "$real_path" "$target" || return 1
+            ;;
+    esac
+
+    SELF_UPDATE_APPLIED=1
+    printf 'Updated to v%s — please restart sys-health.\n' "$target"
+    return 0
 }
 
 # [SRE-AUDIT: CERTIFIED | Argon v2.62 | PATCH-058 | Fixtures: test-suite.sh Part 1, Part 8, Part 12]
@@ -15367,6 +15695,15 @@ if [[ "$ACTION" == "check-self-update" ]]; then
     exit $?
 fi
 
+if [[ "$ACTION" == "self-update" ]]; then
+    if (( SELF_UPDATE_YES == 1 )); then
+        run_self_update --yes
+    else
+        run_self_update
+    fi
+    exit $?
+fi
+
 # ------------------------------------------------------------------------------
 # Main menu
 # ------------------------------------------------------------------------------
@@ -15375,6 +15712,14 @@ _maybe_refresh_self_update_async
 
 while true; do
     ui_title
+
+    update_menu_label="8. Check for / Install sys-health updates"
+    if cached_entry="$(_read_self_update_cache 2>/dev/null)"; then
+        IFS=$'\t' read -r _ cached_latest <<< "$cached_entry"
+        if [[ "$cached_latest" != "offline" ]] && _version_gt "$cached_latest" "$VERSION"; then
+            update_menu_label="8. ★ Check for / Install sys-health updates (v${cached_latest} available)"
+        fi
+    fi
 
     MODE="$(
         gum choose \
@@ -15390,7 +15735,8 @@ while true; do
             "5. AI Agent Handoff Prompt" \
             "6. Safe Maintenance (Clean Caches & Logs)" \
             "7. Deep Clean (Trash & Browser Caches)" \
-            "8. Exit"
+            "$update_menu_label" \
+            "9. Exit"
     )"
 
     case "$MODE" in
@@ -15565,7 +15911,16 @@ while true; do
             fi
             pause_screen
             ;;
-        "8. Exit")
+        8.*)
+            ui_screen "sys-health Self-Update"
+            if run_self_update; then
+                if [[ "${SELF_UPDATE_APPLIED:-0}" == "1" ]]; then
+                    exit 0
+                fi
+            fi
+            pause_screen
+            ;;
+        9.*)
             clear
             exit 0
             ;;

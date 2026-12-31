@@ -8112,24 +8112,47 @@ EOF
         out="$(PATH="$tmp/bin-pac:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$tmp/plain/sys-health.sh")"
         [[ "$out" == "pacman" ]] || exit 13
 
-        # 5. git repos: https, scp-ssh, ssh:// -> git; fork & no-remote -> git-foreign
+        # 5. git repos: encrypted exact origin -> git; unencrypted/fork/spoof/insteadOf -> git-foreign
         if command -v git >/dev/null 2>&1; then
-            local d="" url=""
+            local d="" url="" expected="" idx=0
             for pair in \
-                "$tmp/git-https|https://github.com/Gbur79/Sys-Health.git|git" \
-                "$tmp/git-ssh|git@github.com:Gbur79/Sys-Health.git|git" \
-                "$tmp/git-ssh-url|ssh://git@github.com/Gbur79/Sys-Health.git|git" \
-                "$tmp/git-fork|https://github.com/otheruser/Sys-Health.git|git-foreign" \
-                "$tmp/git-noremote||git-foreign"; do
-                IFS='|' read -r d url expected <<< "$pair"
+                "https://github.com/Gbur79/Sys-Health|git" \
+                "https://github.com/Gbur79/Sys-Health.git|git" \
+                "git@github.com:Gbur79/Sys-Health.git|git" \
+                "ssh://git@github.com/gbur79/sys-health|git" \
+                "http://github.com/Gbur79/Sys-Health.git|git-foreign" \
+                "git://github.com/Gbur79/Sys-Health.git|git-foreign" \
+                "https://github.com/Gbur79/Sys-Health-fork|git-foreign" \
+                "https://github.com.evil.example/Gbur79/Sys-Health|git-foreign" \
+                "https://evil.example/github.com/Gbur79/Sys-Health|git-foreign" \
+                "https://github.com/otheruser/Sys-Health.git|git-foreign" \
+                "|git-foreign"; do
+                idx=$((idx + 1))
+                d="$tmp/git-case-${idx}"
+                mkdir -p "$d"
+                IFS='|' read -r url expected <<< "$pair"
                 git -C "$d" init -q
                 if [[ -n "$url" ]]; then
                     git -C "$d" remote add origin "$url"
                 fi
                 cp "$SYS_HEALTH_BIN" "$d/sys-health.sh"
                 out="$(PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$d/sys-health.sh")"
-                [[ "$out" == "$expected" ]] || exit 14
+                [[ "$out" == "$expected" ]] || exit $(( 20 + idx ))
             done
+
+            # 6. Global url.http://github.com/.insteadOf=https://github.com/ -> git-foreign
+            local d_io="$tmp/git-insteadof"
+            local gcfg="$tmp/gitconfig-insteadof"
+            mkdir -p "$d_io"
+            cat << 'EOF' > "$gcfg"
+[url "http://github.com/"]
+	insteadOf = https://github.com/
+EOF
+            git -C "$d_io" init -q
+            git -C "$d_io" remote add origin "https://github.com/Gbur79/Sys-Health.git"
+            cp "$SYS_HEALTH_BIN" "$d_io/sys-health.sh"
+            out="$(GIT_CONFIG_GLOBAL="$gcfg" PATH="$tmp/bin:$PATH" XDG_STATE_HOME="$tmp/state" HOME="$tmp/home" bash -c 'p="$1"; shift; ACTION="test" source "$p"; _detect_self_install_mode' _ "$d_io/sys-health.sh")"
+            [[ "$out" == "git-foreign" ]] || exit 40
         fi
         exit 0
     ) || sub_rc=$?
@@ -8285,11 +8308,13 @@ EOF
         [[ -z "$banner_off" ]] || exit 23
         [[ ! -e "$marker" ]] || exit 24
 
-        # Non-pacman mode points to README anchor
+        # git/standalone mode points to self-update menu/CLI; readonly/git-foreign point to README anchor
         _write_self_update_cache "9.99" "$now" || exit 25
-        local banner_readme=""
-        banner_readme="$(NO_COLOR=1 _show_self_update_banner)"
-        [[ "$banner_readme" == *"https://github.com/Gbur79/Sys-Health#updating-sys-health"* ]] || exit 26
+        local banner_self=""
+        banner_self="$(NO_COLOR=1 _show_self_update_banner)"
+        [[ "$banner_self" == *"choose 'Update sys-health' in the menu (or run: sys-health --self-update)"* ]] || exit 26
+        [[ "$(_self_update_banner_hint readonly)" == "$SELF_UPDATE_README_URL" ]] || exit 30
+        [[ "$(_self_update_banner_hint git-foreign)" == "$SELF_UPDATE_README_URL" ]] || exit 31
 
         # Gating returns 1 for SYS_HEALTH_ROOT, SYS_HEALTH_NO_UPDATE_CHECK=1, no-tty
         if SYS_HEALTH_ROOT="$tmp/fakeroot" _should_check_self_update; then exit 27; fi
@@ -8382,3 +8407,270 @@ else
     echo -e "${CLR_BOLD}${CLR_RED}${TESTS_FAILED} OF ${TEST_TOTAL} TESTS FAILED ✖${CLR_RESET}"
     exit 1
 fi
+
+test_patch076_standalone_self_update() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        mkdir -p "$tmp/bin" "$tmp/install" "$tmp/srv" "$tmp/home" "$tmp/state" "$tmp/cache"
+
+        # Mock pacman: owns nothing
+        cat << 'EOF' > "$tmp/bin/pacman"
+#!/usr/bin/env bash
+exit 1
+EOF
+        chmod +x "$tmp/bin/pacman"
+
+        # Mock curl with strict flag checks (Delta 5: --proto =https, --proto-redir =https, integer --max-filesize)
+        cat << 'EOF' > "$tmp/bin/curl"
+#!/usr/bin/env bash
+set -euo pipefail
+out_file=""
+url=""
+proto=""
+proto_redir=""
+max_fs=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --proto)
+            proto="${2:-}"; shift 2 ;;
+        --proto-redir)
+            proto_redir="${2:-}"; shift 2 ;;
+        --max-filesize)
+            max_fs="${2:-}"; shift 2 ;;
+        -o)
+            out_file="${2:-}"; shift 2 ;;
+        --connect-timeout|--max-time)
+            shift 2 ;;
+        --)
+            shift
+            url="${1:-}"
+            break ;;
+        -*)
+            shift ;;
+        *)
+            url="$1"; shift ;;
+    esac
+done
+
+if [[ "$url" == *"/releases/latest" ]]; then
+    printf 'HTTP/2 302\r\nLocation: https://github.com/Gbur79/Sys-Health/releases/tag/v%s\r\n\r\n' "${MOCK_LATEST_VER:-9.99}"
+    exit 0
+fi
+
+# Strict TLS & integer max-filesize checks on release downloads
+[[ "$proto" == "=https" ]] || exit 2
+[[ "$proto_redir" == "=https" ]] || exit 2
+[[ "$max_fs" =~ ^[0-9]+$ ]] || exit 2
+
+fname="${url##*/}"
+src="${MOCK_SRV_DIR}/${fname}"
+[[ -f "$src" ]] || exit 22
+if [[ -n "$out_file" ]]; then
+    cp -- "$src" "$out_file"
+else
+    cat -- "$src"
+fi
+EOF
+        chmod +x "$tmp/bin/curl"
+
+        # CLI negative check: --yes without --self-update must fail (Delta 5)
+        if PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" \
+            "$SYS_HEALTH_BIN" --yes >/dev/null 2>&1; then
+            exit 9
+        fi
+
+        local target_bin="$tmp/install/sys-health.sh"
+        cp "$SYS_HEALTH_BIN" "$target_bin"
+        chmod 0755 "$target_bin"
+        local orig_inode="" orig_sha="" orig_mode=""
+        orig_inode="$(stat -c %i -- "$target_bin")"
+        orig_sha="$(sha256sum -- "$target_bin" | awk '{print $1}')"
+        orig_mode="$(stat -c %a -- "$target_bin")"
+
+        # Valid candidate payload (VERSION="9.99")
+        cp "$SYS_HEALTH_BIN" "$tmp/srv/good-9.99.sh"
+        sed -i '0,/^VERSION="[^"]*"/s//VERSION="9.99"/' "$tmp/srv/good-9.99.sh"
+        local good_sha=""
+        good_sha="$(sha256sum -- "$tmp/srv/good-9.99.sh" | awk '{print $1}')"
+
+        _assert_untouched() {
+            local cur_inode="" cur_sha=""
+            cur_inode="$(stat -c %i -- "$target_bin")"
+            cur_sha="$(sha256sum -- "$target_bin" | awk '{print $1}')"
+            [[ "$cur_inode" == "$orig_inode" ]] || return 1
+            [[ "$cur_sha" == "$orig_sha" ]] || return 1
+            local leftovers=""
+            leftovers="$(find "$tmp/install" -maxdepth 1 -name '.sys-health.new.*')"
+            [[ -z "$leftovers" ]] || return 1
+        }
+
+        _run_su() {
+            MOCK_SRV_DIR="$tmp/srv" MOCK_LATEST_VER="${1:-9.99}" \
+                PATH="$tmp/bin:$PATH" HOME="$tmp/home" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" \
+                "$target_bin" "${@:2}"
+        }
+
+        # 1. Non-interactive without --yes -> rc 1, untouched
+        if _run_su "9.99" --self-update </dev/null >/dev/null 2>&1; then exit 10; fi
+        _assert_untouched || exit 11
+
+        # 2. Bad checksum -> rc 1, untouched
+        cp "$tmp/srv/good-9.99.sh" "$tmp/srv/sys-health.sh"
+        printf '%064d  sys-health.sh\n' 0 > "$tmp/srv/SHA256SUMS"
+        if _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1; then exit 12; fi
+        _assert_untouched || exit 13
+
+        # 3. Missing SHA256SUMS -> rc 1, untouched
+        rm -f -- "$tmp/srv/SHA256SUMS"
+        if _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1; then exit 14; fi
+        _assert_untouched || exit 15
+
+        # 4. Missing sys-health.sh entry in SHA256SUMS -> rc 1, untouched
+        printf '%s  other-file.sh\n' "$good_sha" > "$tmp/srv/SHA256SUMS"
+        if _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1; then exit 16; fi
+        _assert_untouched || exit 17
+
+        # 5. Syntax error (bash -n fails) -> rc 1, untouched
+        printf 'VERSION="9.99"\nif then fi broken\n' > "$tmp/srv/sys-health.sh"
+        local bad_sha=""
+        bad_sha="$(sha256sum -- "$tmp/srv/sys-health.sh" | awk '{print $1}')"
+        printf '%s  sys-health.sh\n' "$bad_sha" > "$tmp/srv/SHA256SUMS"
+        if _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1; then exit 18; fi
+        _assert_untouched || exit 19
+
+        # 6. VERSION != target -> rc 1, untouched
+        cp "$SYS_HEALTH_BIN" "$tmp/srv/sys-health.sh"
+        sed -i '0,/^VERSION="[^"]*"/s//VERSION="9.98"/' "$tmp/srv/sys-health.sh"
+        local wrong_sha=""
+        wrong_sha="$(sha256sum -- "$tmp/srv/sys-health.sh" | awk '{print $1}')"
+        printf '%s  sys-health.sh\n' "$wrong_sha" > "$tmp/srv/SHA256SUMS"
+        if _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1; then exit 20; fi
+        _assert_untouched || exit 21
+
+        # 7. target <= VERSION -> rc 0 (already up to date), untouched
+        local out_cur=""
+        out_cur="$(_run_su "$VERSION" --self-update --yes </dev/null)" || exit 22
+        [[ "$out_cur" == *"already up to date"* ]] || exit 23
+        _assert_untouched || exit 24
+
+        # 8. Read-only directory -> rc 0 (instruction only), untouched
+        chmod 0555 "$tmp/install"
+        local ro_rc=0
+        _run_su "9.99" --self-update --yes </dev/null >/dev/null 2>&1 || ro_rc=$?
+        chmod 0755 "$tmp/install"
+        [[ "$ro_rc" -eq 0 ]] || exit 25
+        _assert_untouched || exit 26
+
+        # 9. Success: inode changed, mode preserved, .bak == old sha256, no leftovers
+        cp "$tmp/srv/good-9.99.sh" "$tmp/srv/sys-health.sh"
+        printf '%s  sys-health.sh\n' "$good_sha" > "$tmp/srv/SHA256SUMS"
+        local out_ok=""
+        out_ok="$(_run_su "9.99" --self-update --yes </dev/null)" || exit 27
+        [[ "$out_ok" == *"Updated to v9.99 — please restart sys-health."* ]] || exit 28
+        local new_inode="" new_sha="" new_mode="" bak_sha="" leftovers=""
+        new_inode="$(stat -c %i -- "$target_bin")"
+        new_sha="$(sha256sum -- "$target_bin" | awk '{print $1}')"
+        new_mode="$(stat -c %a -- "$target_bin")"
+        bak_sha="$(sha256sum -- "${target_bin}.bak" | awk '{print $1}')"
+        leftovers="$(find "$tmp/install" -maxdepth 1 -name '.sys-health.new.*')"
+        [[ "$new_inode" != "$orig_inode" ]] || exit 29
+        [[ "$new_sha" == "$good_sha" ]] || exit 30
+        [[ "$new_mode" == "$orig_mode" ]] || exit 31
+        [[ "$bak_sha" == "$orig_sha" ]] || exit 32
+        [[ -z "$leftovers" ]] || exit 33
+
+        exit 0
+    ) || sub_rc=$?
+    chmod -R u+w -- "$tmp" 2>/dev/null || true
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.5: standalone self-update & curl flag checks (PATCH-076)" "negative cases untouched, atomic rename inode/mode/.bak, non-TTY refusal, --yes guard"
+    else
+        log_test_fail "Fixture 27.5: standalone self-update & curl flag checks (PATCH-076)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch076_standalone_self_update
+
+test_patch076_git_self_update() {
+    if ! command -v git >/dev/null 2>&1; then
+        log_test_pass "Fixture 27.6: _self_update_git (PATCH-076)" "skipped (git not installed)"
+        return 0
+    fi
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        local bare="$tmp/origin.git"
+        local seed="$tmp/seed"
+        local clone="$tmp/clone"
+
+        git init --bare -b main -q "$bare"
+        git clone -q "$bare" "$seed"
+        git -C "$seed" config user.name "Test User"
+        git -C "$seed" config user.email "test@example.com"
+
+        printf '#!/usr/bin/env bash\nVERSION="2.66"\n' > "$seed/sys-health.sh"
+        git -C "$seed" add sys-health.sh
+        git -C "$seed" commit -qm "v2.66"
+        git -C "$seed" push -q -u origin main
+
+        git clone -q "$bare" "$clone"
+        git -C "$clone" config user.name "Test User"
+        git -C "$clone" config user.email "test@example.com"
+        local base_head=""
+        base_head="$(git -C "$clone" rev-parse HEAD)"
+
+        # Advance bare repo to v9.99 and tag it
+        printf '#!/usr/bin/env bash\nVERSION="9.99"\n' > "$seed/sys-health.sh"
+        git -C "$seed" commit -qam "v9.99"
+        git -C "$seed" tag v9.99
+        git -C "$seed" push -q origin main --tags
+        local tag_head=""
+        tag_head="$(git -C "$seed" rev-parse HEAD)"
+
+        # 1. Dirty tracked file -> rc 1, HEAD unchanged
+        printf '# dirty\n' >> "$clone/sys-health.sh"
+        if _self_update_git "$clone" "9.99" >/dev/null 2>&1; then exit 10; fi
+        [[ "$(git -C "$clone" rev-parse HEAD)" == "$base_head" ]] || exit 11
+        git -C "$clone" checkout -q -- sys-health.sh
+
+        # 2. Untracked file -> rc 1, HEAD unchanged
+        printf 'untracked\n' > "$clone/extra.tmp"
+        if _self_update_git "$clone" "9.99" >/dev/null 2>&1; then exit 12; fi
+        [[ "$(git -C "$clone" rev-parse HEAD)" == "$base_head" ]] || exit 13
+        rm -f -- "$clone/extra.tmp"
+
+        # 3. Non-main branch -> rc 1, HEAD unchanged
+        git -C "$clone" checkout -q -b feature
+        if _self_update_git "$clone" "9.99" >/dev/null 2>&1; then exit 14; fi
+        [[ "$(git -C "$clone" rev-parse HEAD)" == "$base_head" ]] || exit 15
+        git -C "$clone" checkout -q main
+
+        # 4. Clean repo on main -> ff to tag v9.99
+        _self_update_git "$clone" "9.99" >/dev/null || exit 16
+        [[ "$(git -C "$clone" rev-parse HEAD)" == "$tag_head" ]] || exit 17
+
+        # 5. Local main ahead of tag v9.99 -> rc 1, HEAD unchanged
+        printf '# local ahead\n' >> "$clone/sys-health.sh"
+        git -C "$clone" commit -qam "local ahead"
+        local ahead_head=""
+        ahead_head="$(git -C "$clone" rev-parse HEAD)"
+        if _self_update_git "$clone" "9.99" >/dev/null 2>&1; then exit 18; fi
+        [[ "$(git -C "$clone" rev-parse HEAD)" == "$ahead_head" ]] || exit 19
+
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 27.6: _self_update_git (PATCH-076)" "ff-only clean main; dirty/untracked/branch/ahead refused with HEAD unchanged"
+    else
+        log_test_fail "Fixture 27.6: _self_update_git (PATCH-076)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch076_git_self_update
