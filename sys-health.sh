@@ -51,11 +51,15 @@ AUDIT_FULL_RAN=false
 DESKTOP_INDEXER_CHECK_RAN=false
 JOURNAL_CHECK_RAN=false
 MIRROR_CHECK_RAN=false
+PACNEW_CHECK_RAN=false
 STANDALONE_CHECK_RAN=false
 ARCH_AUDIT_CHECK_RAN=false
 FIRMWARE_CHECK_RAN=false
 FIREWALL_CHECK_RAN=false
 GAMING_CHECK_RAN=false
+PACNEW_STATUS="unknown"
+PACNEW_COUNT=0
+PACNEW_PREVIEW=""
 ROOT_SKIPPED_CHECKS=()
 
 _sudo_nonint_available() {
@@ -80,6 +84,7 @@ _reset_partial_run_telemetry_state() {
     DESKTOP_INDEXER_CHECK_RAN=false
     JOURNAL_CHECK_RAN=false
     MIRROR_CHECK_RAN=false
+    PACNEW_CHECK_RAN=false
     STANDALONE_CHECK_RAN=false
     ARCH_AUDIT_CHECK_RAN=false
     FIRMWARE_CHECK_RAN=false
@@ -89,6 +94,9 @@ _reset_partial_run_telemetry_state() {
     DESKTOP_INDEXER_OBSERVATIONS_TSV=""
     JOURNAL_RATE_STATUS="unknown"
     MIRROR_STATUS="unknown"
+    PACNEW_STATUS="unknown"
+    PACNEW_COUNT=0
+    PACNEW_PREVIEW=""
     STANDALONE_STATUS="unknown"
     ARCH_AUDIT_AVAILABLE=false
     FIRMWARE_AVAILABLE=false
@@ -8215,16 +8223,78 @@ check_package_integrity() {
     fi
 }
 
+_format_pacnew_preview() {
+    local raw_list="${1:-}"
+    local mode="${2:-json}"
+    local max_items="${3:-}"
+    [[ -n "$raw_list" ]] || return 0
+
+    if [[ "$mode" == "cli" ]]; then
+        [[ "$max_items" =~ ^[0-9]+$ ]] || max_items=10
+        (( max_items < 1 )) && max_items=10
+    else
+        mode="json"
+        [[ "$max_items" =~ ^[0-9]+$ ]] || max_items=3
+        (( max_items < 1 || max_items > 3 )) && max_items=3
+    fi
+
+    local sanitized
+    sanitized="$(printf '%s\n' "$raw_list" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed '/^[[:space:]]*$/d')"
+    [[ -n "$sanitized" ]] || return 0
+
+    local -a items=()
+    mapfile -t items <<< "$sanitized"
+    local total="${#items[@]}"
+    (( total > 0 )) || return 0
+
+    local limit="$max_items"
+    (( total < limit )) && limit="$total"
+    local remaining=$(( total - limit ))
+    local i
+
+    if [[ "$mode" == "cli" ]]; then
+        for (( i = 0; i < limit; i++ )); do
+            printf '  • %s\n' "${items[i]}"
+        done
+        if (( remaining > 0 )); then
+            printf '  ... (+%d more)\n' "$remaining"
+        fi
+    else
+        local out=""
+        for (( i = 0; i < limit; i++ )); do
+            if [[ -n "$out" ]]; then
+                out+=", ${items[i]}"
+            else
+                out="${items[i]}"
+            fi
+        done
+        if (( remaining > 0 )); then
+            out+=" (+${remaining} more)"
+        fi
+        if (( ${#out} > 180 )); then
+            out="${out:0:177}..."
+        fi
+        printf '%s\n' "$out"
+    fi
+}
+
 # [SRE-AUDIT: HARDENED | Sol v2.34 | MOD-07 | Fixtures: _find_pacnew_files Part 4]
 check_pacnew() {
     PACNEWS="$(_find_pacnew_files)"
+    PACNEW_CHECK_RAN=true
 
     if [[ -z "$PACNEWS" ]]; then
+        PACNEW_STATUS="PASS"
+        PACNEW_COUNT=0
+        PACNEW_PREVIEW=""
         add_row ".pacnew configuration files" "PASS ✔" "SYS"
         log "HEALTH pacnew=0"
     else
         local count
         count="$(printf '%s\n' "$PACNEWS" | sed '/^$/d' | wc -l)"
+        PACNEW_STATUS="WARN"
+        PACNEW_COUNT="$count"
+        PACNEW_PREVIEW="$(_format_pacnew_preview "$PACNEWS" json 3)"
         add_row ".pacnew configuration files" "WARN ⚠ ($count)" "SYS"
         ((WARNINGS++))
         log "HEALTH pacnew=WARN count=$count"
@@ -9888,7 +9958,18 @@ generate_summary_json() {
 
     local keep_d_idx=false keep_journal=false keep_mirrors=false keep_standalone=false
     local keep_security=false keep_firmware=false keep_firewall=false keep_gaming=false
-    local keep_audit_counts=false mirror_partial_ran=false
+    local keep_audit_counts=false mirror_partial_ran=false pacnew_partial_ran=false
+    local audit_full_ran_json="false"
+    [[ "${AUDIT_FULL_RAN:-false}" == "true" ]] && audit_full_ran_json="true"
+    [[ "${MIRROR_CHECK_RAN:-false}" == "true" ]] && mirror_partial_ran=true
+    [[ "${PACNEW_CHECK_RAN:-false}" == "true" ]] && pacnew_partial_ran=true
+
+    local pacnew_summary_str="Unmerged .pacnew configuration files found on system"
+    if [[ -n "${PACNEW_PREVIEW:-}" ]]; then
+        pacnew_summary_str="Unmerged .pacnew configuration file(s): ${PACNEW_PREVIEW}"
+    fi
+    local pacnew_fix_str="Inspect with 'diff -u <file> <file>.pacnew' and merge manually via 'sudo pacdiff' or 'eos-pacdiff'"
+
     if $has_prev; then
         [[ "${DESKTOP_INDEXER_CHECK_RAN:-false}" != "true" && -z "${DESKTOP_INDEXER_STATUS:-}" && -z "${DESKTOP_INDEXER_OBSERVATIONS_TSV:-}" ]] && keep_d_idx=true
         [[ "${JOURNAL_CHECK_RAN:-false}" != "true" && "${JOURNAL_RATE_STATUS:-unknown}" == "unknown" ]] && keep_journal=true
@@ -9898,8 +9979,7 @@ generate_summary_json() {
         [[ "${FIRMWARE_CHECK_RAN:-false}" != "true" && "${FIRMWARE_AVAILABLE:-false}" != "true" ]] && keep_firmware=true
         [[ "${FIREWALL_CHECK_RAN:-false}" != "true" && "${FIREWALL_ACTIVE:-false}" != "true" && "${FIREWALL_BACKEND:-none}" == "none" ]] && keep_firewall=true
         [[ "${GAMING_CHECK_RAN:-false}" != "true" && "${GAMING_DETECTED:-false}" != "true" ]] && keep_gaming=true
-        [[ "${MIRROR_CHECK_RAN:-false}" == "true" ]] && mirror_partial_ran=true
-        if (( ERRORS == 0 && WARNINGS == 0 )) || $mirror_partial_ran; then
+        if (( ERRORS == 0 && WARNINGS == 0 )) || $mirror_partial_ran || $pacnew_partial_ran; then
             keep_audit_counts=true
         fi
     fi
@@ -9929,7 +10009,7 @@ generate_summary_json() {
 
     local warn_list_json="[]"
     if (( WARNINGS > 0 || ERRORS > 0 )) && command -v jq &>/dev/null; then
-        warn_list_json="$(grep -E '^HEALTH .*=(WARN|FAIL)' "$LOG_FILE" 2>/dev/null |
+        warn_list_json="$({ grep -E '^HEALTH .*=(WARN|FAIL)' "$LOG_FILE" 2>/dev/null || true; } |
             awk '{print $2}' | cut -d= -f1 | sort -u | jq -R . | jq -s . 2>/dev/null || echo '[]')"
     fi
 
@@ -10244,8 +10324,8 @@ generate_summary_json() {
                     ;;
                 pacnew)
                     code="CONF_PACNEW_UNMERGED"
-                    summary="Unmerged .pacnew configuration files found on system"
-                    fix="Merge configuration updates using eos-pacdiff or pacdiff"
+                    summary="$pacnew_summary_str"
+                    fix="$pacnew_fix_str"
                     risk="LOW"
                     ;;
                 network)
@@ -10543,61 +10623,80 @@ generate_summary_json() {
             --argjson keep_firewall "$keep_firewall" \
             --argjson keep_gaming "$keep_gaming" \
             --argjson keep_audit_counts "$keep_audit_counts" \
+            --argjson audit_full_ran "$audit_full_ran_json" \
             --argjson mirror_partial_ran "$mirror_partial_ran" \
+            --argjson pacnew_partial_ran "$pacnew_partial_ran" \
+            --arg p_status "${PACNEW_STATUS:-unknown}" \
+            --arg p_summary "$pacnew_summary_str" \
+            --arg p_fix "$pacnew_fix_str" \
             --argjson audit_complete "$audit_complete_json" \
             --argjson root_skipped "$root_skipped_json" \
             '. as $prev |
-            (if ($keep_audit_counts and ($prev | type) == "object") then
-                (if ($prev.flagged? | type) == "array" then $prev.flagged else [] end) as $pf |
-                (if ($prev.actionable_remediations? | type) == "array" then $prev.actionable_remediations else [] end) as $pr |
-                (if ($prev.counts.errors? | type) == "number" then $prev.counts.errors else 0 end) as $pe |
-                (if ($prev.counts.warnings? | type) == "number" then $prev.counts.warnings else 0 end) as $pw |
-                (if ($prev | has("audit_complete")) and ($prev.audit_complete | type) == "boolean" then $prev.audit_complete else true end) as $p_comp |
-                (if ($prev | has("root_skipped_checks")) and ($prev.root_skipped_checks | type) == "array" then $prev.root_skipped_checks else [] end) as $p_skip |
-                (($pf | index("mirrorlist_age")) != null) as $had_m |
-                (if $mirror_partial_ran then
-                    (if $m_status == "WARN" then
-                        (if $had_m then $pf else ($pf + ["mirrorlist_age"]) end) as $nf |
-                        ([ $pr[] | select(.check != "mirrorlist_age") ] + [{
+            (if (($keep_audit_counts and ($prev | type) == "object") or (($audit_full_ran | not) and ($mirror_partial_ran or $pacnew_partial_ran))) then
+                (if ($keep_audit_counts and ($prev | type) == "object") then
+                    {
+                        status: (if ($prev.status? | type) == "string" then $prev.status else $status end),
+                        audit_complete: (if ($prev | has("audit_complete")) and ($prev.audit_complete | type) == "boolean" then $prev.audit_complete else true end),
+                        root_skipped_checks: (if ($prev | has("root_skipped_checks")) and ($prev.root_skipped_checks | type) == "array" then $prev.root_skipped_checks else [] end),
+                        counts: {
+                            errors: (if ($prev.counts.errors? | type) == "number" then $prev.counts.errors else 0 end),
+                            warnings: (if ($prev.counts.warnings? | type) == "number" then $prev.counts.warnings else 0 end)
+                        },
+                        flagged: (if ($prev.flagged? | type) == "array" then $prev.flagged else [] end),
+                        actionable_remediations: (if ($prev.actionable_remediations? | type) == "array" then $prev.actionable_remediations else [] end)
+                    }
+                else
+                    {
+                        status: (if ($audit_complete == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end),
+                        audit_complete: $audit_complete,
+                        root_skipped_checks: $root_skipped,
+                        counts: {errors: 0, warnings: 0},
+                        flagged: [],
+                        actionable_remediations: []
+                    }
+                end)
+                | (if $mirror_partial_ran then
+                    ((.flagged | index("mirrorlist_age")) != null) as $had_m |
+                    if $m_status == "WARN" then
+                        .flagged = (if $had_m then .flagged else (.flagged + ["mirrorlist_age"]) end) |
+                        .actionable_remediations = ([ .actionable_remediations[] | select(.check != "mirrorlist_age") ] + [{
                             check: "mirrorlist_age",
                             severity: "WARN",
                             code: "PKG_MIRRORLIST_STALE",
                             summary: "Pacman mirrorlist has stale mirrors, dead primary server, or high latency",
                             suggested_fix: "Refresh mirrors with reflector, rate-mirrors, or eos-rankmirrors",
                             risk: "LOW"
-                        }]) as $nr |
-                        (if $had_m then $pw else ($pw + 1) end) as $nw |
-                        {
-                            status: (if $pe > 0 then "ACTION_REQUIRED" elif $nw > 0 then "REVIEW_WARNINGS" elif ($p_comp == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end),
-                            audit_complete: $p_comp,
-                            root_skipped_checks: $p_skip,
-                            counts: {errors: $pe, warnings: $nw},
-                            flagged: $nf,
-                            actionable_remediations: $nr
-                        }
+                        }]) |
+                        .counts.warnings = (if $had_m then .counts.warnings else (.counts.warnings + 1) end) |
+                        .status = (if .counts.errors > 0 then "ACTION_REQUIRED" elif .counts.warnings > 0 then "REVIEW_WARNINGS" elif (.audit_complete == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end)
                     else
-                        ([ $pf[] | select(. != "mirrorlist_age") ]) as $nf |
-                        ([ $pr[] | select(.check != "mirrorlist_age") ]) as $nr |
-                        (if $had_m then (if $pw > 0 then ($pw - 1) else 0 end) else $pw end) as $nw |
-                        {
-                            status: (if $pe > 0 then "ACTION_REQUIRED" elif $nw > 0 then "REVIEW_WARNINGS" elif ($p_comp == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end),
-                            audit_complete: $p_comp,
-                            root_skipped_checks: $p_skip,
-                            counts: {errors: $pe, warnings: $nw},
-                            flagged: $nf,
-                            actionable_remediations: $nr
-                        }
-                    end)
-                else
-                    {
-                        status: (if ($prev.status? | type) == "string" then $prev.status else $status end),
-                        audit_complete: $p_comp,
-                        root_skipped_checks: $p_skip,
-                        counts: {errors: $pe, warnings: $pw},
-                        flagged: $pf,
-                        actionable_remediations: $pr
-                    }
-                end)
+                        .flagged = ([ .flagged[] | select(. != "mirrorlist_age") ]) |
+                        .actionable_remediations = ([ .actionable_remediations[] | select(.check != "mirrorlist_age") ]) |
+                        .counts.warnings = (if $had_m then (if .counts.warnings > 0 then (.counts.warnings - 1) else 0 end) else .counts.warnings end) |
+                        .status = (if .counts.errors > 0 then "ACTION_REQUIRED" elif .counts.warnings > 0 then "REVIEW_WARNINGS" elif (.audit_complete == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end)
+                    end
+                else . end)
+                | (if $pacnew_partial_ran then
+                    ((.flagged | index("pacnew")) != null) as $had_p |
+                    if $p_status == "WARN" then
+                        .flagged = (if $had_p then .flagged else (.flagged + ["pacnew"]) end) |
+                        .actionable_remediations = ([ .actionable_remediations[] | select(.check != "pacnew") ] + [{
+                            check: "pacnew",
+                            severity: "WARN",
+                            code: "CONF_PACNEW_UNMERGED",
+                            summary: $p_summary,
+                            suggested_fix: $p_fix,
+                            risk: "LOW"
+                        }]) |
+                        .counts.warnings = (if $had_p then .counts.warnings else (.counts.warnings + 1) end) |
+                        .status = (if .counts.errors > 0 then "ACTION_REQUIRED" elif .counts.warnings > 0 then "REVIEW_WARNINGS" elif (.audit_complete == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end)
+                    elif $p_status == "PASS" then
+                        .flagged = ([ .flagged[] | select(. != "pacnew") ]) |
+                        .actionable_remediations = ([ .actionable_remediations[] | select(.check != "pacnew") ]) |
+                        .counts.warnings = (if $had_p then (if .counts.warnings > 0 then (.counts.warnings - 1) else 0 end) else .counts.warnings end) |
+                        .status = (if .counts.errors > 0 then "ACTION_REQUIRED" elif .counts.warnings > 0 then "REVIEW_WARNINGS" elif (.audit_complete == false) then "PARTIAL_AUDIT" else "ALL_CLEAR" end)
+                    else . end
+                else . end)
             else
                 {
                     status: $status,
@@ -14683,13 +14782,19 @@ run_guarded_upgrade() {
     fi
 
     # 5. Check .pacnew configuration files
-    local pacnews
+    local pacnews p_status="PASS" p_cnt=0 p_preview=""
     pacnews="$(_find_pacnew_files)"
     if [[ -n "$pacnews" ]]; then
-        local p_cnt
         p_cnt="$(awk 'NF {count++} END {print count+0}' <<< "$pacnews")"
-        warn "Notice: $p_cnt unmerged .pacnew configuration file(s) found on system."
-        info "Run 'eos-pacdiff' or 'pacdiff' to review and merge config files."
+        if (( p_cnt > 0 )); then
+            p_status="WARN"
+            p_preview="$(_format_pacnew_preview "$pacnews" json 3)"
+            warn "Notice: $p_cnt unmerged .pacnew configuration file(s) found on system:"
+            _format_pacnew_preview "$pacnews" cli 10
+            info "Inspect with 'diff -u <file> <file>.pacnew' and merge manually via 'sudo pacdiff' or 'eos-pacdiff'."
+        else
+            ok "Zero unmerged .pacnew configuration files."
+        fi
     else
         ok "Zero unmerged .pacnew configuration files."
     fi
@@ -14706,6 +14811,10 @@ run_guarded_upgrade() {
 
     # Refresh telemetry snapshots (preserving unprobed audit sections in summary.json - PATCH-059)
     _reset_partial_run_telemetry_state
+    PACNEW_CHECK_RAN=true
+    PACNEW_STATUS="$p_status"
+    PACNEW_COUNT="$p_cnt"
+    PACNEW_PREVIEW="$p_preview"
     refresh_state_snapshot
     collect_system_snapshot
     generate_summary_json

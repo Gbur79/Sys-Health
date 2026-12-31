@@ -108,6 +108,45 @@ if (( syntax_rc != 0 )); then
     emit_fail "syntax" "$syntax_rc" "UNTESTED" "UNTESTED" "UNTESTED" "$syntax_out"
 fi
 
+# 1b. Embedded jq Filter Compile Gate (<0.1s fail-fast before 30s ShellCheck + 20s tests)
+if command -v jq &>/dev/null && command -v python3 &>/dev/null; then
+    jq_out=""
+    jq_rc=0
+    jq_out=$(timeout "${step_timeout}s" python3 - "$target_script" 2>&1 <<'PY'
+import re, subprocess, sys
+
+src = open(sys.argv[1], encoding="utf-8").read()
+marker = "'. as $prev |"
+end_marker = "' > \"$tmp_summary\""
+start = src.find(marker)
+if start == -1:
+    sys.exit(0)
+end = src.find(end_marker, start)
+if end == -1:
+    print("jq_syntax: could not locate end marker for generate_summary_json filter", file=sys.stderr)
+    sys.exit(2)
+
+jq_call_start = src.rfind("| jq", 0, start)
+header = src[jq_call_start:start] if jq_call_start != -1 else ""
+args = []
+for kind, name in re.findall(r"--(argjson|arg)\s+([A-Za-z_][A-Za-z0-9_]*)", header):
+    if kind == "argjson":
+        args.extend(["--argjson", name, "null"])
+    else:
+        args.extend(["--arg", name, ""])
+
+prog = src[start + 1 : end]
+p = subprocess.run(["jq", "-n", *args, prog], capture_output=True, text=True)
+if p.returncode == 3:
+    sys.stderr.write(p.stderr)
+    sys.exit(3)
+PY
+) || jq_rc=$?
+    if (( jq_rc != 0 )); then
+        emit_fail "jq_syntax" "$jq_rc" "UNTESTED" "UNTESTED" "UNTESTED" "$jq_out"
+    fi
+fi
+
 # 2. ShellCheck Static Analysis (Parallel CI-aligned GCC error gate + full-monolith SC2154/SC2155 variable & pipefail gate — PATCH-065)
 sc1_tmp=$(mktemp)
 sc2_tmp=$(mktemp)

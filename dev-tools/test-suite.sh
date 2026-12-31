@@ -7739,6 +7739,189 @@ EOF
 }
 test_audit_cli_pty_skips_sudo_v_prompt
 
+# Fixture 25.4: pacnew_partial_ran summary.json contract & _format_pacnew_preview (PATCH-069)
+test_pacnew_partial_run_and_preview() {
+    local tmp sub_rc=0
+    tmp="$(mktemp -d)"
+    (
+        set -euo pipefail
+        local STATE_DIR="$tmp/state"
+        local LOG_FILE="$STATE_DIR/system-health.log"
+        local SUMMARY_FILE="$STATE_DIR/summary.json"
+        local RUN_RAW="$STATE_DIR/runs/test-25-4"
+        local RUN_ID="test-25-4"
+        mkdir -p "$RUN_RAW"
+        : > "$LOG_FILE"
+
+        # 1. _format_pacnew_preview: 0, 1, 3, >10, control-char sanitization, <=180 char cap
+        [[ -z "$(_format_pacnew_preview "" json 3)" ]] || exit 10
+        [[ -z "$(_format_pacnew_preview "" cli 10)" ]] || exit 11
+
+        local one_json one_cli
+        one_json="$(_format_pacnew_preview "/etc/locale.gen.pacnew" json 3)"
+        one_cli="$(_format_pacnew_preview "/etc/locale.gen.pacnew" cli 10)"
+        [[ "$one_json" == "/etc/locale.gen.pacnew" ]] || exit 12
+        [[ "$one_cli" == "  • /etc/locale.gen.pacnew" ]] || exit 13
+
+        local three_list=$'/etc/a.pacnew\n/etc/b.pacnew\n/etc/c.pacnew'
+        local three_json three_cli
+        three_json="$(_format_pacnew_preview "$three_list" json 3)"
+        three_cli="$(_format_pacnew_preview "$three_list" cli 10)"
+        [[ "$three_json" == "/etc/a.pacnew, /etc/b.pacnew, /etc/c.pacnew" ]] || exit 14
+        [[ "$(printf '%s\n' "$three_cli" | wc -l)" -eq 3 ]] || exit 15
+        [[ "$three_cli" != *"more)"* ]] || exit 16
+
+        local twelve_list="" idx
+        for idx in $(seq 1 12); do
+            twelve_list+="/etc/conf-${idx}.pacnew"$'\n'
+        done
+        local twelve_cli twelve_json
+        twelve_cli="$(_format_pacnew_preview "$twelve_list" cli 10)"
+        twelve_json="$(_format_pacnew_preview "$twelve_list" json 3)"
+        [[ "$(printf '%s\n' "$twelve_cli" | wc -l)" -eq 11 ]] || exit 17
+        [[ "$twelve_cli" == *"  ... (+2 more)" ]] || exit 18
+        [[ "$twelve_json" == *"(+9 more)" ]] || exit 19
+        (( ${#twelve_json} <= 180 )) || exit 20
+
+        local dirty_list long_list dirty_out long_out
+        dirty_list="$(printf '/etc/bad\007\033\r\177file.pacnew')"
+        dirty_out="$(_format_pacnew_preview "$dirty_list" json 3)"
+        [[ "$dirty_out" == "/etc/badfile.pacnew" ]] || exit 21
+
+        long_list="$(printf '/etc/%080d.pacnew\n/etc/%080d.pacnew\n/etc/%080d.pacnew' 1 2 3)"
+        long_out="$(_format_pacnew_preview "$long_list" json 3)"
+        (( ${#long_out} <= 180 )) || exit 22
+        [[ "$long_out" == *"..." ]] || exit 23
+
+        # 2. Cold-start partial-run (no previous summary.json; WARNINGS=1 simulates check_pacnew increment without double-counting)
+        rm -f -- "$SUMMARY_FILE"
+        _reset_partial_run_telemetry_state
+        ERRORS=0
+        WARNINGS=1
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="WARN"
+        PACNEW_COUNT=1
+        PACNEW_PREVIEW="/etc/locale.gen.pacnew"
+        generate_summary_json
+        WARNINGS=0
+        jq -e '
+            .status == "REVIEW_WARNINGS" and
+            .audit_complete == true and
+            .counts.errors == 0 and
+            .counts.warnings == 1 and
+            .flagged == ["pacnew"] and
+            (.actionable_remediations | length == 1) and
+            (.actionable_remediations[0] | .check == "pacnew" and .code == "CONF_PACNEW_UNMERGED" and (.summary | contains("/etc/locale.gen.pacnew")) and (.suggested_fix | contains("diff -u")) and (.suggested_fix | contains("sudo pacdiff")) and (.suggested_fix | contains("eos-pacdiff")))
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 24
+
+        # 3. ALL_CLEAR -> REVIEW_WARNINGS + size budget <= 2000 B
+        jq -n '{
+            schema_version: "2.0", status: "ALL_CLEAR", audit_complete: true, root_skipped_checks: [],
+            counts: {errors: 0, warnings: 0}, flagged: [], actionable_remediations: []
+        }' > "$SUMMARY_FILE"
+        _reset_partial_run_telemetry_state
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="WARN"
+        PACNEW_COUNT=1
+        PACNEW_PREVIEW="/etc/locale.gen.pacnew"
+        generate_summary_json
+        local sz_warn
+        sz_warn="$(jq -c 'del(.dynamic_sample)' "$SUMMARY_FILE" | wc -c)"
+        (( sz_warn <= 2000 )) || exit 25
+        jq -e '
+            .status == "REVIEW_WARNINGS" and
+            .counts.warnings == 1 and
+            .flagged == ["pacnew"] and
+            (.actionable_remediations[0] | .code == "CONF_PACNEW_UNMERGED" and (.summary | contains("/etc/locale.gen.pacnew")))
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 26
+
+        # 4. Idempotent repeat WARN updates preview without doubling counts.warnings
+        _reset_partial_run_telemetry_state
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="WARN"
+        PACNEW_COUNT=2
+        PACNEW_PREVIEW="/etc/pacman.conf.pacnew, /etc/mkinitcpio.conf.pacnew"
+        generate_summary_json
+        jq -e '
+            .status == "REVIEW_WARNINGS" and
+            .counts.warnings == 1 and
+            .flagged == ["pacnew"] and
+            (.actionable_remediations | length == 1) and
+            (.actionable_remediations[0].summary | contains("/etc/pacman.conf.pacnew"))
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 27
+
+        # 5. Passive run preserves base_status (REVIEW_WARNINGS)
+        _reset_partial_run_telemetry_state
+        generate_summary_json
+        jq -e '.status == "REVIEW_WARNINGS" and .counts.warnings == 1 and .flagged == ["pacnew"]' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 28
+
+        # 6. Clearing WARN -> PASS on ALL_CLEAR (audit_complete: true)
+        _reset_partial_run_telemetry_state
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="PASS"
+        PACNEW_COUNT=0
+        PACNEW_PREVIEW=""
+        generate_summary_json
+        jq -e '
+            .status == "ALL_CLEAR" and
+            .audit_complete == true and
+            .counts.warnings == 0 and
+            .flagged == [] and
+            .actionable_remediations == []
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 29
+
+        # 7. Clearing WARN -> PASS on PARTIAL_AUDIT (audit_complete: false)
+        jq -n '{
+            schema_version: "2.0", status: "REVIEW_WARNINGS", audit_complete: false, root_skipped_checks: ["smart"],
+            counts: {errors: 0, warnings: 1}, flagged: ["pacnew"],
+            actionable_remediations: [{check: "pacnew", severity: "WARN", code: "CONF_PACNEW_UNMERGED", summary: "old", suggested_fix: "old", risk: "LOW"}]
+        }' > "$SUMMARY_FILE"
+        _reset_partial_run_telemetry_state
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="PASS"
+        generate_summary_json
+        jq -e '
+            .status == "PARTIAL_AUDIT" and
+            .audit_complete == false and
+            .root_skipped_checks == ["smart"] and
+            .counts.warnings == 0 and
+            .flagged == [] and
+            .actionable_remediations == []
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 30
+
+        # 8. Composition: mirror_partial_ran WARN + pacnew_partial_ran WARN
+        jq -n '{
+            schema_version: "2.0", status: "ALL_CLEAR", audit_complete: true, root_skipped_checks: [],
+            counts: {errors: 0, warnings: 0}, flagged: [], actionable_remediations: []
+        }' > "$SUMMARY_FILE"
+        _reset_partial_run_telemetry_state
+        MIRROR_CHECK_RAN=true
+        MIRROR_STATUS="WARN"
+        MIRROR_STATUS_LABEL="Arch: 120d, 3 srv"
+        PACNEW_CHECK_RAN=true
+        PACNEW_STATUS="WARN"
+        PACNEW_COUNT=1
+        PACNEW_PREVIEW="/etc/locale.gen.pacnew"
+        generate_summary_json
+        jq -e '
+            .status == "REVIEW_WARNINGS" and
+            .counts.warnings == 2 and
+            (.flagged | index("mirrorlist_age") != null) and
+            (.flagged | index("pacnew") != null) and
+            (.actionable_remediations | length == 2)
+        ' "$SUMMARY_FILE" >/dev/null 2>&1 || exit 31
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 25.4: pacnew_partial_ran & _format_pacnew_preview (PATCH-069)" "cold-start, ALL_CLEAR->WARN, idempotency, WARN->PASS (ALL_CLEAR/PARTIAL_AUDIT), mirror composition, sanitization & 180-char cap verified"
+    else
+        log_test_fail "Fixture 25.4: pacnew_partial_ran & _format_pacnew_preview (PATCH-069)" "failed pacnew partial-run / preview assertion (rc=$sub_rc)"
+    fi
+}
+test_pacnew_partial_run_and_preview
+
 
 # ==============================================================================
 # SUMMARY & EXIT

@@ -2,7 +2,7 @@
 
 [![Arch Linux](https://img.shields.io/badge/Arch%20Linux-Compatible-blue?logo=archlinux)](https://archlinux.org/)
 [![Version: 2.65](https://img.shields.io/badge/Version-2.65-orange.svg)](CHANGELOG.md)
-[![Hermetic SRE Tests](https://img.shields.io/badge/SRE%20Tests-168%2F168%20Passing-brightgreen.svg)](dev-tools/test-suite.sh)
+[![Hermetic SRE Tests](https://img.shields.io/badge/SRE%20Tests-169%2F169%20Passing-brightgreen.svg)](dev-tools/test-suite.sh)
 [![Changelog](https://img.shields.io/badge/Changelog-Keep%20a%20Changelog-brightgreen.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -289,7 +289,7 @@ Every release, bugfix, and patch blueprint must pass the hermetic test suite bef
 ./dev-tools/test-suite.sh
 ```
 * **100% Mocked Roots:** Executes in isolated sandboxes (`SYS_HEALTH_ROOT`) without host mutations.
-* **Coverage:** 168 deterministic assertions across 25 test suites covering Arch canonical paths, Manjaro versioned kernels, multi-initrd microcodes, systemd-boot (BLS Type #1), UKI (Type #2), Dracut, Booster, DAC permission boundaries, Safe Deep Clean, ALPM Orphan Cascade Protection, checkupdates error resilience & core package parity, Universal Multi-GPU Gaming Readiness, Host Firewall detection, Arch Audit CVEs, Hardware Firmware (fwupd) updates, Previous Session Shutdown & Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & PCIe Link Audit, Multi-Kernel NVIDIA Coverage & ABI Mismatch Detection, SDDM `DisplayServer` Wayland-Only Hygiene, `xorg-server` Major ABI Bump Preflight & `Xorg.0.log` ABI Diagnostics, Standalone Software Telemetry & Selective Post-Update Sync, Partial-Run `summary.json` Preservation, Remediation Code Coverage & Scope Anti-Poisoning, and Axis 7/8 + Parallel Full-Monolith `SC2154`/`SC2155` & README Sync Verification Tooling.
+* **Coverage:** 169 deterministic assertions across 25 test suites covering Arch canonical paths, Manjaro versioned kernels, multi-initrd microcodes, systemd-boot (BLS Type #1), UKI (Type #2), Dracut, Booster, DAC permission boundaries, Safe Deep Clean, ALPM Orphan Cascade Protection, checkupdates error resilience & core package parity, Universal Multi-GPU Gaming Readiness, Host Firewall detection, Arch Audit CVEs, Hardware Firmware (fwupd) updates, Previous Session Shutdown & Cross-Boot GPU/PCIe Forensics, Xid/AER Classification & PCIe Link Audit, Multi-Kernel NVIDIA Coverage & ABI Mismatch Detection, SDDM `DisplayServer` Wayland-Only Hygiene, `xorg-server` Major ABI Bump Preflight & `Xorg.0.log` ABI Diagnostics, Standalone Software Telemetry & Selective Post-Update Sync, Partial-Run `summary.json` Preservation, Remediation Code Coverage & Scope Anti-Poisoning, and Axis 7/8 + Parallel Full-Monolith `SC2154`/`SC2155` & README Sync Verification Tooling.
 
 ---
 
