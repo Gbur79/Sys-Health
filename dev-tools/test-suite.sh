@@ -8674,3 +8674,49 @@ test_patch076_git_self_update() {
     fi
 }
 test_patch076_git_self_update
+
+test_patch077_shellcheck_error_guards() {
+    local tmp
+    tmp=$(mktemp -d)
+    local sub_rc=0
+    (
+        set -euo pipefail
+        errfile="$tmp/err.txt"
+        qrc=1
+        : > "$errfile"
+        # Empty errfile + qrc != 0 must evaluate cleanly without arithmetic error
+        if (( qrc != 0 )) && [[ -s "$errfile" ]]; then
+            exit 10
+        fi
+        # Non-empty errfile + qrc != 0 must enter branch cleanly without arithmetic error
+        printf 'error: failed to lock database\n' > "$errfile"
+        if ! { (( qrc != 0 )) && [[ -s "$errfile" ]]; }; then
+            exit 11
+        fi
+        # qrc == 0 + non-empty errfile must not enter branch
+        qrc=0
+        if (( qrc != 0 )) && [[ -s "$errfile" ]]; then
+            exit 12
+        fi
+        # Source guards: no SC1105 or SC2316 regressions in sys-health.sh
+        if grep -qE '\(\([[:space:]]*qrc[[:space:]]*!=[[:space:]]*0[[:space:]]*&&[[:space:]]*-s' "$SYS_HEALTH_BIN"; then
+            exit 13
+        fi
+        if grep -qE '^[[:space:]]*local[[:space:]]+readonly([[:space:]]|$)' "$SYS_HEALTH_BIN"; then
+            exit 14
+        fi
+        # Full AST-level guard when shellcheck is available (covers SC1105, SC2316, SC2168+)
+        if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S error "$SYS_HEALTH_BIN" >/dev/null 2>&1 || exit 15
+        fi
+        exit 0
+    ) || sub_rc=$?
+    rm -rf -- "$tmp"
+
+    if (( sub_rc == 0 )); then
+        log_test_pass "Fixture 28.1: shellcheck -S error & revalidation guards (PATCH-077)" "SC1105/SC2316/SC2168 clean; qrc!=0 errfile branch safe"
+    else
+        log_test_fail "Fixture 28.1: shellcheck -S error & revalidation guards (PATCH-077)" "failed assertion (rc=$sub_rc)"
+    fi
+}
+test_patch077_shellcheck_error_guards

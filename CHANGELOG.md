@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Locked `SELF_UPDATE_REPO` and derived release URLs as `readonly` constants (single source of truth, zero stray literals) and hardened `_detect_self_install_mode()` to require encrypted transports (`https://`, `ssh://git@`, `git@github.com:`) post-`insteadOf`.
   - Added `run_self_update [--yes]`, `_self_update_confirm()`, `_self_update_git()` (clean `main`, `GIT_TERMINAL_PROMPT=0` tag fetch, `--ff-only`, `prev_head` rollback on post-merge failure), and `_self_update_standalone()` (subshell `EXIT` trap, `curl --proto '=https' --proto-redir '=https' --tlsv1.2 --max-filesize 5242880`, strict `awk` SHA-256 verification, `bash -n`, `grep -m1 VERSION=`, `cp -pf` `.bak`, atomic same-dir rename).
   - Added `--self-update [--yes]` CLI flag (refusing non-root/non-TTY without `--yes` and rejecting stray `--yes`), interactive menu option `8. Check for / Install sys-health updates` (exiting `0` immediately after update), and updated banner hints and hermetic Fixtures `27.1`, `27.3`, `27.5`, `27.6`.
+- **`shellcheck -S error` Cleanup (`sys-health.sh`, `dev-tools/test-suite.sh`, `PATCH-077`)**:
+  - Fixed `SC1105` arithmetic-context file test syntax errors (`(( qrc != 0 )) && [[ -s "$errfile" ]]`) in orphan revalidation guards, `SC2316` (`local -r dropped_message_id=...`) in `check_journal_flood()`, and `SC2168` (`local` outside functions) in the main menu loop, adding Fixture `28.1` to prevent regression.
 
 ---
 

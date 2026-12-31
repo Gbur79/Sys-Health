@@ -2813,7 +2813,7 @@ triage_orphan_packages() {
 
     qrc=0
     current_output="$(LC_ALL=C pacman -Qdttq 2>"$errfile")" || qrc=$?
-    if (( qrc != 0 && -s "$errfile" )); then
+    if (( qrc != 0 )) && [[ -s "$errfile" ]]; then
         fail "Unable to revalidate current candidates before execution (pacman exit $qrc)."
         sed 's/^/  /' "$errfile" >&2
         rm -rf -- "$workdir"
@@ -2836,7 +2836,7 @@ triage_orphan_packages() {
         if (( auto_selection )); then
             qrc=0
             current_strict_output="$(LC_ALL=C pacman -Qdtq 2>"$errfile")" || qrc=$?
-            if (( qrc != 0 && -s "$errfile" )); then
+            if (( qrc != 0 )) && [[ -s "$errfile" ]]; then
                 fail "Unable to revalidate strict candidates before execution (pacman exit $qrc)."
                 sed 's/^/  /' "$errfile" >&2
                 rm -rf -- "$workdir"
@@ -8021,7 +8021,7 @@ _patch041_journal_usage() {
 # [SRE-AUDIT: CERTIFIED | Argon/Hydrogen v2.62 | PATCH-055 | Fixtures: test-suite.sh Part 16]
 check_journal_flood() {
     # SD_MESSAGE_JOURNAL_DROPPED (/usr/include/systemd/sd-messages.h)
-    local readonly dropped_message_id="a596d6fe7bfa4994828e72309e95d61e"
+    local -r dropped_message_id="a596d6fe7bfa4994828e72309e95d61e"
     local usage record query_ok=1 line message="" dropped="" culprit="unknown"
     local groups
 
@@ -15764,7 +15764,7 @@ while true; do
             ;;
         "6. Safe Maintenance (Clean Caches & Logs)")
             ui_screen "Safe Maintenance & System Hygiene"
-            local maint_choice=""
+            maint_choice=""
             if [[ -t 0 ]] && command -v gum &>/dev/null; then
                 maint_choice="$(
                     gum choose \
@@ -15829,7 +15829,6 @@ while true; do
                 continue
             fi
 
-            local t_sz thumb_sz cd_sz
             t_sz="$(calculate_reclaimable_space "${XDG_DATA_HOME:-$HOME/.local/share}/Trash")"
             thumb_sz="$(calculate_reclaimable_space "${XDG_CACHE_HOME:-$HOME/.cache}/thumbnails")"
             cd_sz="0B"
@@ -15841,7 +15840,7 @@ while true; do
             echo "  • Desktop Trash: $t_sz"
             echo "  • Desktop Thumbnails: $thumb_sz"
 
-            local -a b_check=(
+            b_check=(
                 "Firefox (Native)|${XDG_CACHE_HOME:-$HOME/.cache}/mozilla/firefox|firefox firefox-bin"
                 "Firefox (Flatpak)|$HOME/.var/app/org.mozilla.firefox/cache/mozilla/firefox|firefox org.mozilla.firefox"
                 "Chromium (Native)|${XDG_CACHE_HOME:-$HOME/.cache}/chromium|chromium chromium-browser"
@@ -15860,7 +15859,7 @@ while true; do
                 "Waterfox (Native)|${XDG_CACHE_HOME:-$HOME/.cache}/waterfox|waterfox waterfox-bin"
                 "Waterfox (Flatpak)|$HOME/.var/app/net.waterfox.waterfox/cache/waterfox|waterfox net.waterfox.waterfox"
             )
-            local b_entry b_name b_path b_procs b_sz b_parr=()
+            b_parr=()
             for b_entry in "${b_check[@]}"; do
                 IFS='|' read -r b_name b_path b_procs <<< "$b_entry"
                 if [[ -d "$b_path" ]]; then
